@@ -9,8 +9,9 @@ Without any settings, Marrow looks in these folders and leaves out those that do
 | Claude Code | `~/.claude/projects`, and `projects` in `$CLAUDE_CONFIG_DIR` if you set that |
 | Codex | `~/.codex/sessions` and `~/.codex/archived_sessions`, and the same two in `$CODEX_HOME` if you set that |
 | agy | `~/.gemini/antigravity-cli/brain` |
+| Pi | `~/.pi/agent/sessions`, `sessions` in `$PI_CODING_AGENT_DIR` if you set that, and the folder that `$PI_CODING_AGENT_SESSION_DIR` or `sessionDir` in Pi's own `settings.json` names |
 
-If your transcripts are somewhere else, or you want to tell accounts apart, list the folders in `~/.marrow/roots`. Each line has a name for the account, then `claude`, `codex` or `agy`, then the folder, with one tab between them:
+If your transcripts are somewhere else, or you want to tell accounts apart, list the folders in `~/.marrow/roots`. Each line has a name for the account, then `claude`, `codex`, `agy` or `pi`, then the folder, with one tab between them:
 
 ```
 home	claude	~/.claude/projects
@@ -22,6 +23,8 @@ home	codex	~/.codex/archived_sessions
 On Windows you can write folders as `C:\Users\sam\...` too; results show them with `/`. Only the folders in that file are read then. The names are yours to choose; results show them, and `--account work` searches one account. Without the file, accounts have no names.
 
 agy keeps a list of what you typed in `history.jsonl`, next to `brain`. If you copy `brain` somewhere else, copy that file too. Without it, Marrow takes everything in there for the work of scripts, and `marrow list` and `--mine` leave it out.
+
+Pi doesn't write down which requests came from a script, such as those of `pi -p`, so Marrow takes them for yours. When you go back to an earlier message in Pi, `marrow show` says where the new branch begins and from which line it goes on.
 
 Two more files are optional, with one name on each line:
 

@@ -30,6 +30,17 @@ test "setup teaches the agents that are here, and only those" {
     }
 }
 
+test "setup puts the skill where Pi and Codex both look" {
+    provide { Real } { at_home { mut h =>
+        std.sys.Fs.make_dir_all("${h.path}/.pi/agent")?
+        assert h.run(["setup"])?.starts_with("Pi: added the skill, in ${h.path}/.agents/skills/marrow\n")
+        assert skill_in(h, ".agents/skills") == SKILL
+        std.sys.Fs.make_dir_all("${h.path}/.codex")?
+        let both = h.run(["setup"])?
+        assert both.contains("Codex: has the skill") && both.contains("Pi: has the skill") && both.contains("Codex or Pi will use it")
+    }? }
+}
+
 test "setup finds a Claude folder that is somewhere else" {
     provide { Real } {
         at_home { mut h =>

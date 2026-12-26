@@ -1,6 +1,6 @@
 {
   "name": "blood-marrow",
-  "description": "Search your past Claude Code, Codex and agy sessions. Needs the marrow program on your PATH.",
+  "description": "Search your past Claude Code, Codex, agy and Pi sessions. Needs the marrow program on your PATH.",
   "author": {
     "name": "Austin Wallace"
   },
@@ -16,7 +16,7 @@
   "interface": {
     "displayName": "Marrow",
     "shortDescription": "Search your past agent sessions",
-    "longDescription": "Finds what you and your agents said and did in past Claude Code, Codex and agy sessions, on your own computer.",
+    "longDescription": "Finds what you and your agents said and did in past Claude Code, Codex, agy and Pi sessions, on your own computer.",
     "developerName": "Austin Wallace",
     "category": "Developer Tools",
     "capabilities": [
