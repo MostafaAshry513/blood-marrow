@@ -1437,6 +1437,14 @@ struct Telling { near: u64, names: u64, before: u64, run: u64 = 0, lo: u64 = 0, 
 @derive(Copy)
 struct EarlierReply { doc: u64, words: u64 }
 
+/// Whether `e` is in the branch of the stretch `turn`, of which all later texts were looked at. `turn` becomes
+/// the stretch of `e` then.
+priv fn in_branch(e: Doc, mut turn: u64) -> bool {
+    if e.began != turn && e.line > goes_on_from(turn) { return false }
+    turn = e.began
+    true
+}
+
 /// A damaged text holds nothing here; showing it will say so.
 priv fn told(s: Segment, v: View, p: Pick, q: Query, which: Map<u64, u64>, mut prior: EarlierReply, mut u: Unpacked) -> Telling needs { std.sys.Fs } {
     let y = Telling { near: 0, names: 0, before: 0 }
@@ -1458,11 +1466,12 @@ priv fn told(s: Segment, v: View, p: Pick, q: Query, which: Map<u64, u64>, mut p
     y.run = end - from
     y.hi = d.line
     let i = doc
+    let turn = d.began
     while i > from {
         i -= 1
         let e = v.doc(i)
         if e.file != d.file { break }
-        if e.began == d.began || e.role != 'a' { continue }
+        if !in_branch(e, mut turn) || e.began == d.began || e.role != 'a' { continue }
         y.lo = e.line
         if prior.doc == i { y.before = prior.words }
         else if text_at(s, v, seg, i, mut u) {
@@ -1541,11 +1550,12 @@ priv fn split_context(segs: Vec<Segment>, mut cache: ViewCache, runs: Vec<RunSpa
             if cache.doc(segs, s, mid)?.line < d.line { at = mid + 1 } else { hi = mid }
         }
         let j = at
+        let turn = d.began
         while j > from {
             j -= 1
             let a = cache.doc(segs, s, j)?
             if prev is .Some(old) && old.line >= a.line { break }
-            if a.began == d.began || a.role != 'a' { continue }
+            if !in_branch(a, mut turn) || a.began == d.began || a.role != 'a' { continue }
             prev = .Some(Neighbor { seg: s, doc: j, line: a.line })
             break
         }

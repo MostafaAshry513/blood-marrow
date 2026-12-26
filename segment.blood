@@ -32,6 +32,15 @@ pub fn Unpacked.new() -> Unpacked { Unpacked { raw: [], starts: [], zbuf: std.by
 @derive(Copy)
 pub struct Doc { file: u64, line: u64, at: u32, role: u8, len: u64, began: u64 }
 
+/// Set in `began` where a stretch goes on from another text than the one before it, as branches in Pi do. Then
+/// `began` has the line of that text and, in its last byte, the number of the branch.
+const BRANCH: u64 = 0x8000_0000
+
+pub fn branch_from(line: u64, n: u64) -> u64 { BRANCH | (if line < 0x80_0000 { line } else { 0 }) << 8 | std.num.min(n, 255u64) }
+
+/// The last line that can come before the stretch `began` in its own branch.
+pub fn goes_on_from(began: u64) -> u64 { if began < BRANCH { u64.MAX } else { (began ^ BRANCH) >> 8 } }
+
 /// The number in the `len` bytes of `d` at `at`, the lowest byte first.
 fn read_le(d: [u8], at: u64, len: u64) -> u64 {
     let x: u64 = 0

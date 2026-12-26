@@ -29,7 +29,7 @@ pub fn when_day(t: u32) -> str needs { std.sys.Clock } {
 
 /// Short session id for an `also` copy, prefixed with its account when different or ambiguous.
 pub fn also_id(a: Source, lead_account: str, twin: bool) -> str {
-    let aid = if a.session.len() > 0 { short(a.session, a.agent is .Codex) } else { id_of(a, false) }
+    let aid = if a.session.len() > 0 { short_id(a) } else { id_of(a, false) }
     if twin || a.account != lead_account { "${a.account}/$aid" } else { aid }
 }
 
@@ -51,7 +51,7 @@ pub fn compact_heading(c: Catalog, sources: Vec<u64>, twin: bool, also: Vec<(u64
     let from_d = when_day(from)
     let last_w = when(last)
     let multi = from > 0 && to > from && when_day(last) != from_d
-    out.push_str("${if twin { "${s.account}/" } else { "" }}${short(whole_id(s), s.agent is .Codex)} ")
+    out.push_str("${if twin { "${s.account}/" } else { "" }}${short_id(s)} ")
     let title = title_of(c, sources)
     if title.len() > 0 { out.push_str(title) } else { put_flat(std.bytes.of_str(asked_first(s)), 80, mut out) }
     out.push_str(" (${project_of(s.cwd)}, ${agent_name(s)}, ")
@@ -95,6 +95,11 @@ pub fn short(id: str, by_time: bool) -> str {
     if by_time || timed_uuid(id) { id[id.floor_char_boundary(id.len() - 8)..id.len()].clone() } else { id[0..id.floor_char_boundary(8)].clone() }
 }
 
+/// The short id of the session of `s`. One that the person chose in Pi stays whole.
+pub fn short_id(s: Source) -> str {
+    if s.agent is .Pi && s.session.len() > 0 && s.session.len() != 36 { s.session.clone() } else { short(whole_id(s), s.agent is .Codex) }
+}
+
 /// The source that speaks for a session: its main transcript, else its first subagent.
 pub fn lead(c: Catalog, sources: Vec<u64>) -> u64 {
     for i in sources { if c.sources[i].sub.len() == 0 && !c.sources[i].part { return i } }
@@ -128,6 +133,8 @@ pub fn file_id(s: Source) -> str {
     for i in 0..s.path.len() { if s.path.byte(i) == '/' { from = i + 1 } }
     let end = s.path.len()
     for tail in [".zst", ".jsonl"] { if s.path[from..end].ends_with(tail) { end -= tail.len() } }
+    // Two folders can have a session of one id in Pi. The date before it tells their files apart.
+    if s.agent is .Pi { return s.path[from..s.path.find_from("_", from) ?? end].clone() }
     // Codex puts the date before the id.
     if s.agent is .Codex && end - from > 36 { from = s.path.floor_char_boundary(end - 36) }
     s.path[from..end].clone()
@@ -176,7 +183,7 @@ fn names_another(c: Catalog, file: u64, id: str) -> bool {
 
 /// The agent, and the account when the person named theirs.
 priv fn agent_name(s: Source) -> str {
-    let agent = match s.agent { .Claude => "Claude", .Codex => "Codex", .Agy => "agy" }
+    let agent = match s.agent { .Claude => "Claude", .Codex => "Codex", .Agy => "agy", .Pi => "Pi" }
     if s.account.len() > 0 { "$agent ${s.account}" } else { agent.clone() }
 }
 
@@ -184,7 +191,8 @@ priv fn agent_name(s: Source) -> str {
 /// of the same id, so the account goes before it. A file called like another session has its own session before it.
 pub fn id_of(s: Source, twin: bool) -> str {
     let by_time = s.agent is .Codex
-    let id = if s.sub.len() > 0 { short(s.sub, true) } else if !s.part { short(whole_id(s), by_time) }
+    let id = if s.sub.len() > 0 { short(s.sub, true) } else if !s.part { short_id(s) }
+        else if s.agent is .Pi { file_id(s) }
         else if s.shared { "${short(s.session, by_time)}/${short(file_id(s), by_time)}" } else { short(file_id(s), by_time) }
     if twin { "${s.account}/$id" } else { id }
 }
@@ -192,7 +200,7 @@ pub fn id_of(s: Source, twin: bool) -> str {
 /// One session's heading: id, title or first request, where, which agent, when.
 pub fn heading(c: Catalog, sources: Vec<u64>, twin: bool, mut out: std.bytes.Bytes) needs { std.sys.Clock } {
     let s = c.sources[lead(c, sources)].clone()
-    let id = "${if twin { "${s.account}/" } else { "" }}${short(whole_id(s), s.agent is .Codex)}"
+    let id = "${if twin { "${s.account}/" } else { "" }}${short_id(s)}"
     named_heading(c, sources, id, mut out)
 }
 

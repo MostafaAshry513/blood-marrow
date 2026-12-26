@@ -1,0 +1,259 @@
+/// Whether the sessions of Pi are read, with their branches and copies.
+namespace marrow
+
+const PI_ID: str = "01234567-89ab-7cde-8f01-23456789abcd"
+
+fn pi_start(id: str = PI_ID, cwd: str = "/tmp/dev/pond") -> str {
+    "{\"type\":\"session\",\"version\":3,\"id\":\"$id\",\"timestamp\":\"$STAMP\",\"cwd\":\"$cwd\"}\n"
+}
+
+/// Entry `id`, which goes on from `parent`; `more` is JSON for its other fields.
+fn entry(id: str, parent: str, kind: str, more: str) -> str {
+    let above = if parent.len() == 0 { "null" } else { js(parent) }
+    "{\"type\":\"$kind\",\"id\":\"$id\",\"parentId\":$above,\"timestamp\":\"$STAMP\",$more}\n"
+}
+
+/// A message whose `content` is JSON.
+fn pi_message_of(id: str, parent: str, role: str, content: str, more: str = "\"timestamp\":1") -> str {
+    entry(id, parent, "message", "\"message\":{\"role\":\"$role\",\"content\":$content,$more}")
+}
+
+fn pi_said(id: str, parent: str, text: str, role: str = "user") -> str {
+    pi_message_of(id, parent, role, "[{\"type\":\"text\",\"text\":${js(text)}}]")
+}
+
+fn pi_called(id: str, parent: str, name: str, arguments: str) -> str {
+    pi_message_of(id, parent, "assistant", "[{\"type\":\"toolCall\",\"id\":\"call $id\",\"name\":\"$name\",\"arguments\":$arguments}]")
+}
+
+fn pi_gave(id: str, parent: str, call: str, text: str, failed: bool = false) -> str {
+    pi_message_of(id, parent, "toolResult", "[{\"type\":\"text\",\"text\":${js(text)}}]", "\"toolCallId\":\"call $call\",\"isError\":$failed")
+}
+
+/// Makes the folder of Pi's sessions the one that is read, and gives the path of session `id` in it.
+fn Home.pi(h: Home, id: str = PI_ID) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    h.roots([("", "pi", "${h.path}/pi")])?
+    std.sys.Fs.make_dir_all("${h.path}/pi/--tmp-dev-pond--")?
+    "${h.path}/pi/--tmp-dev-pond--/2026-12-01T10-00-00-000Z_$id.jsonl"
+}
+
+test "Pi sessions are read" {
+    provide { Real } { at_home { mut h =>
+        let file = h.pi()?
+        let text = pi_start()
+        text.push(entry("e1", "", "model_change", "\"provider\":\"newt\",\"modelId\":\"newt\""))
+        text.push(pi_message_of("e2", "e1", "system", "\"newt\"", "\"sections\":{\"tools\":\"newt\"},\"toolsAdded\":[{\"name\":\"newt\"}]"))
+        text.push(pi_message_of("e3", "e2", "user", "[{\"type\":\"text\",\"text\":\"count the walrus with ghp_${"a1".repeat(18)}\"},{\"type\":\"image\",\"data\":\"newt\",\"mimeType\":\"image/png\"}]"))
+        text.push(pi_message_of("e4", "e3", "assistant", "[{\"type\":\"thinking\",\"thinking\":\"newt\"},{\"type\":\"text\",\"text\":\"I will look for herons\"},{\"type\":\"toolCall\",\"id\":\"call e4\",\"name\":\"bash\",\"arguments\":{\"command\":\"ls nest\",\"timeout\":5}}]"))
+        text.push(pi_gave("e5", "e4", "e4", "plover missing", true))
+        text.push(pi_called("e6", "e5", "bash", "{\"command\":\"marrow otter\"}"))
+        text.push(pi_gave("e7", "e6", "e6", "an otter from history"))
+        text.push(pi_called("e8", "e7", "write", "{\"path\":\"bird.md\",\"content\":\"lapwing\\nmarrow lapwing\"}"))
+        text.push(entry("e9", "e8", "usage", "\"kind\":\"newt\""))
+        text.push(entry("f1", "e9", "label", "\"targetId\":\"e3\",\"label\":\"newt\""))
+        text.push(entry("f2", "f1", "custom", "\"customType\":\"newt\",\"data\":{\"content\":\"newt\"}"))
+        text.push(entry("f3", "f2", "custom_message", "\"customType\":\"x\",\"content\":\"newt\",\"display\":true"))
+        text.push(pi_message_of("f4", "f3", "hookMessage", "\"newt\""))
+        text.push(entry("f5", "f4", "compaction", "\"summary\":\"newt\",\"firstKeptEntryId\":\"e3\",\"tokensBefore\":1"))
+        text.push(entry("f6", "f5", "message", "\"message\":{\"role\":\"bashExecution\",\"command\":\"tail curlew.log\",\"output\":\"newt\",\"exitCode\":0}"))
+        text.push(entry("f7", "f6", "session_info", "\"name\":\"Bird count\""))
+        put(file, text)?
+        assert h.run(["walrus", "--mine"])?.contains("count the walrus with [secret]")
+        let found = h.hits(["walrus"])?[0].clone()
+        assert found.agent == "pi" && found.session == PI_ID && found.id == "6789abcd" && found.title == "Bird count"
+        assert found.project == "pond" && found.from == seconds(STAMP) && found.path == file
+        for w in ["ls nest", "lapwing", "curlew"] { assert h.hits([w.clone(), "--commands"])?.len() == 1 }
+        assert !h.finds("newt")? && !h.finds("otter")?
+        let shown = h.run(["show", "6789abcd", "6"])?
+        assert shown.contains("Bird count\n   pond · Pi · ") && shown.contains("6 output: [error] plover missing")
+        assert h.run(["raw", "6789abcd", "5"])? == "${text.split("\n")[4]}\n"
+        assert h.run(["list", "--since", "2026-12-01", "--project", "pond"])?.starts_with("6789abcd  Bird count\n")
+        assert h.run(["again", "otter"])?.contains("otter")
+        // A name can be taken away again.
+        add(file, "${pi_said("f8", "f7", "and the puffin")}${entry("f9", "f8", "session_info", "\"name\":\"\"")}")?
+        assert h.hits(["puffin", "--session", "6789abcd"])?[0].title == ""
+    }? }
+}
+
+test "what stands in Pi for a skill or a file is not the person's" {
+    provide { Real } { at_home { mut h =>
+        let skill = "<skill name=\"birds\" location=\"/x/SKILL.md\">\nReferences are relative to /x.\n\nnewt\n</skill>"
+        let files = "<file name=\"/x/one.md\">\nnewt\n</file>\n<file name=\"/x/two.png\"></file>\n"
+        put(h.pi()?, "${pi_start()}${pi_said("a", "", "$skill\n\ncount the walrus twice")}${pi_said("b", "a", skill)}${pi_said("c", "b", "${files}feed the heron")}")?
+        assert h.run(["walrus", "--mine"])?.contains("/skill:birds count the walrus twice")
+        assert h.run(["heron", "--mine"])?.contains("@/x/one.md @/x/two.png feed the heron")
+        assert !h.finds("newt")?
+    }? }
+}
+
+/// Which of the words `text` stand in the replies just before and after what the person typed on `line`: as
+/// told by the segment that has it, and by all of them. The first word counts 1, the next 2, then 4.
+fn Home.replies(h: Home, text: str, line: u64) -> (u64, u64) needs { Outside } fails { std.sys.IoError, std.Malformed, Damaged } {
+    let segs: Vec<Segment> = []
+    defer close_all(move segs)
+    let c = open_index(h.path, .None, mut segs)?
+    let file = for i in 0..c.sources.len() { if !c.sources[i].dead { break i } } else { 0 }
+    let q = Query.new()
+    q.ask(text)
+    let which = query_words_map(q)
+    let u = Unpacked.new()
+    let cache = ViewCache.new()
+    defer ViewCache.close(move cache)
+    let parts: Map<u64, Vec<RunSpan>> = Map.new()
+    let runs = run_spans(segs, mut cache, [[file.to_u32()] for _ in segs], file, mut parts)?
+    for (n, i, d) in texts_of(segs, file)? {
+        if d.line != line { continue }
+        let v = segs[n].view()?
+        defer View.close(move v)
+        let p = Pick { score: 1.0, seg: n.to_u32(), doc: i.to_u32() }
+        let prior = EarlierReply { doc: u64.MAX, words: 0 }
+        return (told(segs[n], v, p, q, which, mut prior, mut u).before, split_context(segs, mut cache, runs, p, which, mut u)?)
+    }
+    (u64.MAX, u64.MAX)
+}
+
+/// A session in which the person went back to earlier places.
+fn branches() -> Vec<str> {
+    [
+        pi_start(),
+        pi_said("m1", "", "why does the gate stick"),
+        pi_said("a1", "m1", "the frost does it", "assistant"),
+        pi_said("m2", "a1", "warm the gate"),
+        pi_said("a2", "m2", "a lamp keeps it warm", "assistant"),
+        entry("s1", "a1", "branch_summary", "\"fromId\":\"a2\",\"summary\":\"newt\""),
+        pi_said("m3", "s1", "grease the gate"),
+        pi_said("a3", "m3", "silicone holds", "assistant"),
+        // Back to the end of the first branch, to the very beginning, and to line 3 once more.
+        pi_said("m4", "a2", "paint the gate"),
+        pi_said("m5", "", "sell the gate"),
+        pi_said("a5", "m5", "nobody wants it", "assistant"),
+        pi_said("m6", "a1", "lift the gate"),
+        pi_said("m7", "m6", "now lower the gate"),
+        // To another place and back again without a word there is no branch.
+        entry("s2", "a2", "branch_summary", "\"fromId\":\"m7\",\"summary\":\"newt\""),
+        pi_said("m8", "m7", "raise the gate"),
+    ]
+}
+
+test "a reply in another branch of a Pi session doesn't count for a request" {
+    provide { Real } { at_home { mut h =>
+        let file = h.pi()?
+        let words = "frost lamp silicone"
+        put(file, std.text.join(branches(), ""))?
+        h.run(["index"])?
+        for (line, want) in [(4u64, 3u64), (7, 5), (9, 2), (10, 0), (12, 1), (13, 1), (15, 1)] {
+            assert h.replies(words, line)? == (want, want)
+        }
+        let whole = h.run(["show", "6789abcd"])?
+        assert whole.contains("a lamp keeps it warm\n\n[another branch, going on from line 3]\n7 you: grease the gate\n8 agent: ")
+        assert whole.contains("[another branch, from the beginning]\n10 you: ") && whole.count("another branch") == 4
+        assert h.run(["show", "6789abcd", "7", "--around", "1"])?.contains("[another branch, going on from line 3]\n7 you: ")
+        // Two branches from one line stay two stretches.
+        assert h.hits(["grease", "lift"])?[0].passages.len() == 2
+        assert h.run(["lift the gate"])?.count("silicone") == 0
+        // The same when each line comes in a run of its own.
+        put(file, "")?
+        for l in branches() {
+            add(file, l)?
+            h.run(["index"])?
+        }
+        for (line, want) in [(4u64, 3u64), (7, 5), (9, 2), (10, 0), (12, 1), (13, 1), (15, 1)] { assert h.replies(words, line)?.1 == want }
+        assert h.run(["show", "6789abcd"])? == whole
+    }? }
+}
+
+test "a line of a Pi session that can't be read begins no branch" {
+    provide { Real } { at_home { mut h =>
+        let file = h.pi()?
+        put(file, "${pi_start()}${pi_said("m1", "", "the walrus")}{\"type\":\"message\",\"id\":\"a1\",\n[]\n${entry("n1", "a1", "novelty", "\"text\":\"newt\"")}${pi_said("m2", "n1", "the heron")}")?
+        h.run(["index"])?
+        add(file, "{broken\n${pi_said("m3", "a2", "the plover")}")?
+        for w in ["walrus", "heron", "plover"] { assert h.finds(w)? }
+        let shown = h.run(["show", "6789abcd"])?
+        assert !shown.contains("another branch") && !h.finds("newt")?
+        for w in ["walrus", "heron", "plover"] { assert shown.count("you: the $w") == 1 }
+    }? }
+}
+
+test "a Pi session of the first version is read, and once more when Pi gives it ids" {
+    provide { Real } { at_home { mut h =>
+        let file = h.pi()?
+        let old = "{\"type\":\"session\",\"id\":\"$PI_ID\",\"timestamp\":\"$STAMP\",\"cwd\":\"/tmp/dev/pond\"}\n"
+        for (role, text) in [("user", "count the walrus"), ("assistant", "I saw a heron")] {
+            old.push("{\"type\":\"message\",\"timestamp\":\"$STAMP\",\"message\":{\"role\":\"$role\",\"content\":[{\"type\":\"text\",\"text\":\"$text\"}]}}\n")
+        }
+        put(file, old)?
+        assert h.run(["walrus", "--mine"])?.contains("pond 6789abcd 2: count the walrus") && h.finds("heron")?
+        add(file, "{\"type\":\"message\",\"timestamp\":\"$STAMP\",\"message\":{\"role\":\"user\",\"content\":\"and the plover\"}}\n")?
+        assert h.finds("plover")? && !h.run(["show", "6789abcd"])?.contains("another branch")
+        put(file, "${pi_start()}${pi_said("a", "", "count the walrus")}${pi_said("b", "a", "I saw a heron", "assistant")}${pi_said("c", "b", "and the plover")}")?
+        assert h.run(["show", "6789abcd"])?.count("you: count the walrus") == 1 && h.finds("plover")?
+    }? }
+}
+
+test "a fork of a Pi session is folded into it" {
+    provide { Real } { at_home { mut h =>
+        let long = "why does the walrus feeder jam every morning before the keepers arrive at the pond"
+        let history = "${pi_said("m1", "", long)}${pi_said("a1", "m1", "the frost does it", "assistant")}"
+        put(h.pi()?, "${pi_start()}$history")?
+        let other = "76543210-89ab-7cde-8f01-2345fedcba98"
+        put(h.pi(other)?, "${pi_start(other).replace("\"cwd\"", "\"parentSession\":\"/x.jsonl\",\"cwd\"")}$history${pi_said("m2", "a1", "order silicone")}")?
+        let hits = h.hits(["walrus feeder keepers"])?
+        assert hits.len() == 1 && hits[0].also.len() == 1
+        assert h.hits(["silicone"])?[0].session == other
+    }? }
+}
+
+test "an id that the person chose in Pi stays whole, and two folders can have it" {
+    provide { Real } { at_home { mut h =>
+        put(h.pi("nightly-check-1")?, "${pi_start("nightly-check-1")}${pi_said("a", "", "the walrus")}")?
+        put(h.pi("nightly-check-2")?, "${pi_start("nightly-check-2")}${pi_said("a", "", "the heron")}")?
+        assert h.hits(["heron"])?[0].id == "nightly-check-2" && h.run(["heron"])?.starts_with("1. nightly-check-2 the heron")
+        assert h.run(["show", "nightly-check-2"])?.contains("the heron")
+        put("${h.path}/pi/2026-12-02T10-00-00-000Z_nightly-check-1.jsonl", "${pi_start("nightly-check-1").replace("12-01", "12-02")}${pi_said("a", "", "the plover").replace("12-01", "12-02")}")?
+        assert h.run(["show", "nightly-check-1"])?.contains("the walrus")
+        let part = h.hits(["plover"])?[0].passages[0].id.clone()
+        assert part == "2026-12-02T10-00-00-000Z" && h.run(["show", part, "2"])?.contains("the plover")
+    }? }
+}
+
+test "Pi's sessions are found where Pi puts them" {
+    provide { Real } { at_home { mut h =>
+        std.sys.Fs.remove("${h.path}/roots")?
+        h.env = [("PI_CODING_AGENT_DIR", "${h.path}/work"), ("PI_CODING_AGENT_SESSION_DIR", "${h.path}/named")]
+        for (n, dir) in [("walrus", ".pi/agent/sessions/--x--"), ("heron", "work/sessions/--x--"), ("plover", "named"), ("puffin", "set")] {
+            std.sys.Fs.make_dir_all("${h.path}/$dir")?
+            put("${h.path}/$dir/2026-12-01T10-00-00-000Z_$n.jsonl", "${pi_start(n)}${pi_said("a", "", "the $n")}")?
+        }
+        put("${h.path}/.pi/agent/settings.json", "{\n  \"theme\": \"dark\",\n  \"sessionDir\": \"~/set\"\n}\n")?
+        for n in ["walrus", "heron", "plover", "puffin"] { assert h.finds(n)? }
+        // A folder that depends on where Pi was started can't be found.
+        put("${h.path}/.pi/agent/settings.json", "{\"sessionDir\": \"sessions\"}")?
+        assert h.finds("walrus")?
+    }? }
+}
+
+test "the Pi session that asks is left out" {
+    provide { Real } { at_home { mut h =>
+        put(h.pi()?, "${pi_start()}${pi_said("a", "", "the walrus")}")?
+        assert h.finds("walrus")?
+        h.env = [("PI_SESSION_ID", PI_ID.clone())]
+        assert !h.finds("walrus")? && h.run(["walrus", "--session", "this"])?.contains("the walrus")
+    }? }
+}
+
+test "Pi sessions that an older version took for Claude's are Pi's again" {
+    provide { Real } { at_home { mut h =>
+        let file = h.pi()?
+        put(file, "${pi_start()}${pi_said("a", "", "the walrus")}")?
+        assert h.finds("walrus")?
+        let catalog = std.sys.Fs.read_text("${h.path}/catalog")?
+        assert catalog.count("\tp\t") == 1
+        put("${h.path}/catalog", catalog.replace("\tp\t", "\tc\t"))?
+        add(file, pi_said("b", "a", "the heron"))?
+        assert h.hits(["heron"])?[0].agent == "pi" && h.run(["show", "6789abcd"])?.count("you: the walrus") == 1
+        // Its folder need not be read any more.
+        h.roots([("", "claude", h.src.clone())])?
+        assert h.hits(["heron"])?[0].agent == "pi"
+    }? }
+}

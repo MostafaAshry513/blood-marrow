@@ -1,13 +1,13 @@
 /// The catalog of every known transcript, and keeping it up to date.
 namespace marrow
 
-/// The programs whose transcripts are read: Claude Code, Codex, and Google's agy.
+/// The programs whose transcripts are read: Claude Code, Codex, Google's agy, and Pi.
 @derive(Copy, Eq)
-pub enum Agent { Claude, Codex, Agy }
+pub enum Agent { Claude, Codex, Agy, Pi }
 
-pub fn Agent.name(a: Agent) -> str { match a { .Claude => "claude", .Codex => "codex", .Agy => "agy" } }
+pub fn Agent.name(a: Agent) -> str { match a { .Claude => "claude", .Codex => "codex", .Agy => "agy", .Pi => "pi" } }
 
-pub fn Agent.of(name: str) -> Agent { if name == "codex" { .Codex } else if name == "agy" { .Agy } else { .Claude } }
+pub fn Agent.of(name: str) -> Agent { if name == "codex" { .Codex } else if name == "agy" { .Agy } else if name == "pi" { .Pi } else { .Claude } }
 
 /// One transcript file and what is known about its session. It stays after the file itself is gone.
 pub struct Source {
@@ -40,7 +40,8 @@ pub struct Source {
     held: u64 = 0
     /// Fingerprint of the start and end of what was read, to notice a file that was rewritten.
     print: u64 = 0
-    /// Calls that searched history and whose results have not arrived yet.
+    /// Calls that searched history and whose results have not arrived yet. For Pi the id of its last entry stands
+    /// before them.
     waiting: str = ""
     /// Could not be read to the end; tried again when it changes, or by `marrow index`.
     fault: bool = false
@@ -381,7 +382,7 @@ priv fn parse_catalog_line(line: str, mut c: Catalog) {
         c.parts.push(Part { name: f[1].to_owned(), count: std.num.parse_u64(f[2]) ?? 0, text: std.num.parse_u64(f[3]) ?? 0, size: std.num.parse_u64(f[4]) ?? 0 })
     } else if f[0] == "src" && f.len() == 25 {
         c.sources.push(Source {
-            path: if f[1].contains("\\") { path_in(f[1].to_owned()) } else { f[1].to_owned() }, agent: if f[2] == "x" { .Codex } else if f[2] == "g" { .Agy } else { .Claude }, account: f[3].to_owned(), offset: std.num.parse_u64(f[4]) ?? 0,
+            path: if f[1].contains("\\") { path_in(f[1].to_owned()) } else { f[1].to_owned() }, agent: if f[2] == "x" { .Codex } else if f[2] == "g" { .Agy } else if f[2] == "p" { .Pi } else { .Claude }, account: f[3].to_owned(), offset: std.num.parse_u64(f[4]) ?? 0,
             size: std.num.parse_u64(f[5]) ?? 0, mtime: std.num.parse_i64(f[6]) ?? 0, lines: std.num.parse_u64(f[7]) ?? 0,
             // Older versions gave no id to the workers of agy, and the files of some are gone by now.
             session: if f[8].len() == 0 && f[2] == "g" { conversation_of(f[1].to_owned()) } else { f[8].to_owned() },
@@ -414,7 +415,7 @@ pub fn catalog_in(text: str) -> Catalog {
 priv fn put_source(s: Source, mut o: std.bytes.Bytes) {
     o.push_str("src\t")
     put_path(s.path, mut o)
-    o.push_str(match s.agent { .Claude => "\tc\t", .Codex => "\tx\t", .Agy => "\tg\t" })
+    o.push_str(match s.agent { .Claude => "\tc\t", .Codex => "\tx\t", .Agy => "\tg\t", .Pi => "\tp\t" })
     cell(s.account, mut o)
     o.push_str("\t${s.offset}\t${s.size}\t${s.mtime}\t${s.lines}")
     o.push_byte('\t')
@@ -468,7 +469,8 @@ priv fn note(mut src: Source, at: u32, role: u8, d: [u8]) {
     if role == 's' { return }
     // A request starts a new stretch; so does a long run of work without one.
     if role == 'm' || (role == 'b' && (src.auto || src.sub.len() > 0)) || src.held >= STRETCH || src.began == 0 {
-        src.began = src.lines
+        // A branch has already begun one, which has no text yet.
+        if src.held > 0 || src.began == 0 { src.began = src.lines }
         src.held = 0
     }
     src.held += 1
@@ -600,7 +602,7 @@ priv fn read_source(mut src: Source, i: u64, mut w: Writer, mut parts: Vec<Part>
         if n == 0 { break }
     }
     // A file that is shorter than what was read from it before is another file.
-    if !checked { fail Rewritten {} }
+    if !checked || said.lost { fail Rewritten {} }
 }
 
 /// Reads one share of the changed transcripts into segments of its own.
@@ -1147,6 +1149,8 @@ priv fn Catalog.name_accounts(mut c: Catalog, roots: Vec<Root>) -> bool {
     for r in roots {
         let folder = if r.path.ends_with("/") { r.path.clone() } else { "${r.path}/" }
         for s in mut c.sources {
+            // A version that doesn't know Pi yet takes its transcripts for Claude's.
+            if r.agent is .Pi && s.agent is .Claude && s.path.starts_with(folder) { s.agent = .Pi; any = true }
             if s.agent == r.agent && s.account != r.account && s.path.starts_with(folder) {
                 s.account = r.account.clone()
                 any = true

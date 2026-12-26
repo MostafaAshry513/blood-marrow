@@ -58,10 +58,21 @@ priv fn load_roots(home: str) -> Vec<Root> needs { std.sys.Fs, std.sys.Env } fai
         for part in ["sessions", "archived_sessions"] { out.push(Root { account: "", agent: .Codex, path: "$d/$part" }) }
     }
     out.push(Root { account: "", agent: .Agy, path: "$h/.gemini/antigravity-cli/brain" })
+    for d in either("$h/.pi/agent", "PI_CODING_AGENT_DIR", "sessions") {
+        out.push(Root { account: "", agent: .Pi, path: "$d/sessions" })
+        // Pi can be told to keep them elsewhere.
+        for p in [std.sys.Env.var("PI_CODING_AGENT_SESSION_DIR") ?? "", field(std.sys.Fs.read_text("$d/settings.json") ?? "", "sessionDir")] {
+            let path = from_home(given_path(p), h)
+            if is_whole_path(path) { out.push(Root { account: "", agent: .Pi, path }) }
+        }
+    }
     clean_roots(out)
 }
 
-/// Reads `text`, the file `name`: one `account<TAB>claude, codex or agy<TAB>path` per line. Empty lines and those
+/// `path` with the home folder `h` for a `~` before it.
+fn from_home(path: str, h: str) -> str { if path == "~" || path.starts_with("~/") { "$h${path[1..path.len()]}" } else { path.clone() } }
+
+/// Reads `text`, the file `name`: one `account<TAB>claude, codex, agy or pi<TAB>path` per line. Empty lines and those
 /// that start with `#` say nothing.
 pub fn roots_in(text: str, name: str, h: str) -> Vec<Root> needs { std.sys.Fs } fails { marrow.Refused } {
     let out: Vec<Root> = []
@@ -71,12 +82,11 @@ pub fn roots_in(text: str, name: str, h: str) -> Vec<Root> needs { std.sys.Fs } 
         if l.trim().len() == 0 || l.starts_with("#") { continue }
         let f = l.split("\t")
         let at = "$name, line ${k + 1}"
-        if f.len() != 3 { fail Refused { why: "$at: write an account name, then claude, codex or agy, then a folder, with one tab between them" } }
+        if f.len() != 3 { fail Refused { why: "$at: write an account name, then claude, codex, agy or pi, then a folder, with one tab between them" } }
         let agent = f[1].trim()
         if f[0].contains("/") { fail Refused { why: "$at: an account name cannot have a / in it" } }
-        if agent != "claude" && agent != "codex" && agent != "agy" { fail Refused { why: "$at: \"$agent\" is not claude, codex or agy" } }
-        let path = given_path(f[2].trim())
-        if path == "~" || path.starts_with("~/") { path = "$h${path[1..path.len()]}" }
+        if agent != "claude" && agent != "codex" && agent != "agy" && agent != "pi" { fail Refused { why: "$at: \"$agent\" is not claude, codex, agy or pi" } }
+        let path = from_home(given_path(f[2].trim()), h)
         if !is_whole_path(path) { fail Refused { why: "$at: write the whole path of the folder, from ${if std.os.windows() { "C:\\" } else { "/" }} or ~/ on, not $path" } }
         out.push(Root { account: f[0].trim().clone(), agent: Agent.of(agent), path: clean_root(path) })
     }
@@ -85,7 +95,7 @@ pub fn roots_in(text: str, name: str, h: str) -> Vec<Root> needs { std.sys.Fs } 
 
 /// Why there is nothing to search at all, and what to do about it.
 priv fn no_transcripts(home: str) -> Refused needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, marrow.Refused } {
-    let how = "Name the folders that hold yours in $home/roots, one per line: an account name, then claude, codex or agy, then the folder, with one tab between them"
+    let how = "Name the folders that hold yours in $home/roots, one per line: an account name, then claude, codex, agy or pi, then the folder, with one tab between them"
     let where = ""
     for r in load_roots(home)? { where = "$where\n  ${r.path}" }
     if where.len() == 0 { return Refused { why: "$home/roots names no folder. $how" } }
@@ -583,7 +593,7 @@ fn close_all(move segs: Vec<Segment>) needs { std.sys.Fs } {
 
 /// The session that is asking, when its program says so. For a worker of agy that is the session that started it.
 priv fn own_session() -> str needs { std.sys.Env } {
-    for name in ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID"] {
+    for name in ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "PI_SESSION_ID"] {
         if std.sys.Env.var(name) is .Some(id) && id.len() > 0 { return id }
     }
     ""
@@ -596,6 +606,7 @@ priv fn may_be_asking(s: Source, now: i64) -> bool needs { std.sys.Env } {
         .Claude => true, // Its shell shares the parent's session ID.
         .Codex => false, // A separate thread ID already leaves the parent in the results.
         .Agy => s.sub == (std.sys.Env.var("ANTIGRAVITY_CONVERSATION_ID") ?? ""),
+        .Pi => false, // It has no workers of its own.
     }
 }
 
@@ -998,7 +1009,7 @@ priv fn line_of(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, seg: u64, 
         let s = c.sources[d.file].clone()
         if names_another(c, d.file, short(s.sub, true)) {
             if twin { out.push_str("${s.account}/") }
-            out.push_str("${short(whole_id(s), s.agent is .Codex)}/${s.sub} ")
+            out.push_str("${short_id(s)}/${s.sub} ")
         } else { out.push_str("$id ") }
     }
     out.push_str("${d.line} ${role_name(d.role)}: ")
@@ -1269,6 +1280,7 @@ priv fn show_line(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, 
     for k in lo..hi {
         let d = all[k].2
         let dist = if k >= mid { k - mid } else { mid - k }
+        put_branch(all, k, mut out)
         put_show_entry(segs, mut cache, all[k], d.line == line, dist <= 2 || k == near_l || k == near_r || d.began == d_mid.began, focus, mut u, mut out)?
     }
     if around == 0 || hi == all.len() { return }
@@ -1284,6 +1296,13 @@ priv fn show_line(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, 
         if e.len >= 12 { break }
         next = k + 1
     }
+}
+
+/// Where a branch begins, says from which line it goes on, as that isn't the text above.
+priv fn put_branch(all: Vec<(u64, u64, Doc)>, k: u64, mut out: std.bytes.Bytes) {
+    let line = goes_on_from(all[k].2.began)
+    if line == u64.MAX || (k > 0 && (all[k - 1].2.began == all[k].2.began || all[k - 1].2.line == line)) { return }
+    out.push_str(if line == 0 { "[another branch, from the beginning]\n" } else { "[another branch, going on from line $line]\n" })
 }
 
 priv fn put_gap(all: Vec<(u64, u64, Doc)>, start: u64, end: u64, mut out: std.bytes.Bytes) {
@@ -1505,6 +1524,7 @@ priv fn outline(id: str, segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64
     for k in 0..rows.len() {
         if keep[k] == 0 { skipped += 1; continue }
         if skipped > 0 { out.push_str("[... $skipped more; find them with marrow WORDS --session $id]\n\n"); skipped = 0 }
+        put_branch(all, rows[k], mut out)
         let (n, i, d) = all[rows[k]]
         cache.unpack(segs, n, i, mut u)?
         let w = if keep[k] == 2 { std.num.max(width, 220u64) } else if d.role == 'm' && rows.len() > 8 { std.num.min(width, 280u64) } else { width }
