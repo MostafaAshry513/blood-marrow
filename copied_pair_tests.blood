@@ -52,3 +52,36 @@ test "the prompt and reply of a matching exchange can straddle two appends" {
         assert hits.len() == 1 && hits[0].session == "main0001" && hits[0].also == ["fork0002"]
     }? }
 }
+
+test "an identical prompt keeps opposing short matching replies separate" {
+    provide { Real } { at_home { mut h =>
+        let prompt = "At the night inspection of the garden turnstile, did the violet latch pass inspection?"
+        let args: Vec<str> = ["violet", "turnstile", "latch", "inspection", "night", "garden"]
+        for (id, answer) in [("check001", "Violet passed."), ("check002", "Violet failed.")] {
+            put(h.file(id), "${said(prompt, session: id.clone())}${said(answer, role: "assistant", session: id.clone())}")?
+        }
+        let hits = h.hits(args)?
+        assert hits.len() == 2 && hits[0].also.len() == 0 && hits[1].also.len() == 0
+        let out = h.run(args)?
+        assert out.contains("Violet passed.") && out.contains("Violet failed.")
+        let mine = h.hits(["violet", "turnstile", "--mine"])?
+        assert mine.len() == 1 && mine[0].also.len() == 1
+    }? }
+}
+
+test "a copied short answer still belongs to its prompt across appends" {
+    provide { Real } { at_home { mut h =>
+        let first = "Inspect each coral winch and each coral crane before making the final inspection of the coral winch and coral crane."
+        let prompt = "Which coral winch passed inspection after the crew replaced the front bearing?"
+        let progress = "The coral winch inspection is underway. The crew is looking for the original measurements."
+        let answer = "Coral passed."
+        let text = said(first, session: "check001")
+        text.push(said(prompt, session: "check001"))
+        put(h.file("check001"), "${text}${said(progress, role: "assistant", session: "check001")}")?
+        assert h.finds("coral")?
+        add(h.file("check001"), said(answer, role: "assistant", session: "check001"))?
+        put(h.file("check002"), "${text.replace("check001", "check002")}${said(answer, role: "assistant", session: "check002")}")?
+        let hits = h.hits(["coral", "winch", "crane", "inspection"])?
+        assert hits.len() == 1 && hits[0].also.len() == 1
+    }? }
+}
