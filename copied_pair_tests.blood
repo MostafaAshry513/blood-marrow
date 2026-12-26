@@ -85,3 +85,51 @@ test "a copied short answer still belongs to its prompt across appends" {
         assert hits.len() == 1 && hits[0].also.len() == 1
     }? }
 }
+
+test "a repeated preliminary answer cannot hide a different final match" {
+    provide { Real } { at_home { mut h =>
+        let prompt = "At the night inspection of the garden turnstile, did the violet latch pass inspection?"
+        let report = "The violet latch on the garden turnstile is ready for inspection. I will record the measurement."
+        for (id, answer) in [("check001", "Violet passed."), ("check002", "Violet failed.")] {
+            let text = said(prompt, session: id.clone())
+            text.push(said(report, role: "assistant", session: id.clone()))
+            text.push(said(answer, role: "assistant", session: id.clone()))
+            put(h.file(id), text)?
+        }
+        let hits = h.hits(["violet", "turnstile", "latch", "inspection", "night", "garden"])?
+        assert hits.len() == 2 && hits[0].also.len() == 0 && hits[1].also.len() == 0
+    }? }
+}
+
+test "a copied prompt, progress report and verdict must occur in the same turn" {
+    provide { Real } { at_home { mut h =>
+        let head = "Confirm the silver rail measurements before the silver rail survey: measure the eastern and western rail and record each survey separately."
+        let prompt = "Did the workers complete the eastern silver rail survey before the winter storm reached the station?"
+        let report = "The silver rail is in the queue and someone will collect the measurements soon."
+        let other = "The silver rail is in the queue and the foreman will bring the documents later."
+        let args: Vec<str> = ["silver", "rail", "survey", "eastern", "western", "measurements"]
+        let first = said(head, session: "main0001")
+        first.push(said(prompt, session: "main0001"))
+        let main = first.clone()
+        main.push(said(report, role: "assistant", session: "main0001"))
+        main.push(said("Silver late.", role: "assistant", session: "main0001"))
+        main.push(said(prompt, session: "main0001"))
+        main.push(said(other, role: "assistant", session: "main0001"))
+        put(h.file("main0001"), main)?
+        assert h.finds("silver")?
+        add(h.file("main0001"), said("Silver ready.", role: "assistant", session: "main0001"))?
+        let fork = first.replace("main0001", "fork0002")
+        fork.push(said(report, role: "assistant", session: "fork0002"))
+        fork.push(said("Silver ready.", role: "assistant", session: "fork0002"))
+        put(h.file("fork0002"), fork)?
+        let hits = h.hits(args)?
+        assert hits.len() == 2 && hits[0].also.len() == 0 && hits[1].also.len() == 0
+        add(h.file("main0001"), said(prompt, session: "main0001"))?
+        add(h.file("main0001"), said(report, role: "assistant", session: "main0001"))?
+        add(h.file("main0001"), said("The rail measurements are being taken now before we leave the station.", role: "assistant", session: "main0001"))?
+        assert h.finds("silver")?
+        add(h.file("main0001"), said("Silver ready.", role: "assistant", session: "main0001"))?
+        let copies = h.hits(args)?
+        assert copies.len() == 1 && copies[0].also == ["fork0002"]
+    }? }
+}

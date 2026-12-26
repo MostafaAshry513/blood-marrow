@@ -1022,14 +1022,15 @@ pub fn search(c: Catalog, segs: Vec<Segment>, mut q: Query) -> Vec<Found>
 /// Minimum length of the primary match before looking for a copied stretch.
 const COPY_MIN: u64 = 60
 
-/// Second pick of stretch `g` when its primary is a prompt (`m`/`b`), so different replies to the
-/// same prompt stay distinct while full copied stretches share a signature.
-priv fn pair_pick(all: Tally, g: u64, only_first: bool) -> Option<Pick> {
+/// How many leading matches must agree before two stretches count as copies.
+priv fn copy_width(all: Tally, g: u64, only_first: bool) -> u64 {
     let p0 = all.picks[g * PICKS]
-    if only_first || (p0.role != 'm' && p0.role != 'b') { return .None }
+    if only_first || (p0.role != 'm' && p0.role != 'b') { return 1 }
     let p1 = all.picks[g * PICKS + 1]
-    // A short answer can change the verdict on an otherwise identical request.
-    if p1.score > 0.0 && (p1.role == 'a' || p1.len.to_u64() >= COPY_MIN) { .Some(p1) } else { .None }
+    if p1.score <= 0.0 || (p1.role != 'a' && p1.len.to_u64() < COPY_MIN) { return 1 }
+    // A short verdict can follow a longer progress report.
+    let p2 = all.picks[g * PICKS + 2]
+    if p1.role == 'a' && p2.score > 0.0 && p2.role == 'a' { 3 } else { 2 }
 }
 
 /// Fast metadata key `(len, role)` for exact-copy pre-filtering (0 if too short).
@@ -1037,19 +1038,22 @@ priv fn stretch_lr(all: Tally, g: u64, only_first: bool) -> u64 {
     let p0 = all.picks[g * PICKS]
     if p0.len.to_u64() < COPY_MIN { return 0 }
     let key = (p0.len.to_u64() << 3) | (p0.role.to_u64() & 7)
-    if pair_pick(all, g, only_first) is .Some(p1) {
+    let width = copy_width(all, g, only_first)
+    if width >= 2 {
+        let p1 = all.picks[g * PICKS + 1]
         key ^= (p1.len.to_u64() << 24) ^ ((p1.role.to_u64() & 7) << 21)
     }
+    if width == 3 { key |= 1u64 << 63 }
     key
 }
 
-/// Exact content hash of stretch `g`'s primary text (plus `pair_pick` when present).
+/// Hash the same matched texts that the whole-file check requires.
 priv fn stretch_sig(segs: Vec<Segment>, mut cache: ViewCache, all: Tally, g: u64, only_first: bool, mut u: Unpacked) -> Option<u64> needs { std.sys.Fs } {
-    let p0 = all.picks[g * PICKS]
-    if p0.len.to_u64() < COPY_MIN || !cached_text(segs, mut cache, p0.seg.to_u64(), p0.doc.to_u64(), mut u) { return .None }
-    let h = std.hash.wyhash(u.text(p0.doc.to_u64()), 0)
-    if pair_pick(all, g, only_first) is .Some(p1) {
-        if cached_text(segs, mut cache, p1.seg.to_u64(), p1.doc.to_u64(), mut u) { h = std.hash.wyhash(u.text(p1.doc.to_u64()), h) }
+    let h = 0u64
+    for i in 0..copy_width(all, g, only_first) {
+        let p = all.picks[g * PICKS + i]
+        if !cached_text(segs, mut cache, p.seg.to_u64(), p.doc.to_u64(), mut u) { return .None }
+        h = std.hash.wyhash(u.text(p.doc.to_u64()), h)
     }
     .Some(h)
 }
@@ -1092,23 +1096,23 @@ priv fn CopyMap.check(mut s: CopyMap, segs: Vec<Segment>, mut cache: ViewCache, 
     }
 }
 
-/// A paired match must have the same request and reply in one stretch.
-@derive(Copy)
-enum CopyPart { Single, First, Second }
+/// All required texts must occur in the same turn, possibly across segments.
+/// matched[began] advances only when that turn contains the next required text.
+struct CopyProgress { matched: Map<u64, u64>, step: u64, width: u64, found: bool }
 
 /// Whether segment `n` holds a doc of `file` whose exact text matches `(len, role, hash)`.
-priv fn seg_has_hash(segs: Vec<Segment>, mut cache: ViewCache, n: u64, file: u64, len: u64, role: u8, hash: u64, part: CopyPart, mut starts: Set<u64>, mut u: Unpacked) -> bool needs { std.sys.Fs } {
+priv fn seg_has_hash(segs: Vec<Segment>, mut cache: ViewCache, n: u64, file: u64, len: u64, role: u8, hash: u64, mut progress: CopyProgress, mut u: Unpacked) -> bool needs { std.sys.Fs } {
     let runs: Vec<(u64, u64)> = try { cache.runs_of(segs, n, file)? } catch { Damaged {} => [] }
     for (from, end) in runs {
         for i in from..end {
             let ok_doc = try {
                 let d = cache.doc(segs, n, i)?
-                if d.len == len && d.role == role && (!(part is .Second) || starts.contains(d.began)) {
+                if d.len == len && d.role == role && (progress.step == 0 || (progress.matched.lookup(d.began) ?? 0) == progress.step) {
                     cache.unpack(segs, n, i, mut u)?
                     let same = std.hash.wyhash(u.text(i), 0) == hash
-                    if same && part is .First {
-                        // The same request can have more than one answer.
-                        starts.insert(d.began)
+                    if same && progress.step + 1 < progress.width {
+                        progress.matched.insert(d.began, progress.step + 1)
+                        progress.found = true
                         false
                     } else { same }
                 } else { false }
@@ -1133,23 +1137,25 @@ priv fn file_segs(segment_files: Vec<Vec<u32>>, file: u64, mut segs_of: Map<u64,
 
 /// Whether source `file` contains any text matching pick `p`, checking `hint_seg` first before
 /// scanning (and caching) which segments hold `file`.
-priv fn has_pick_text(segs: Vec<Segment>, segment_files: Vec<Vec<u32>>, mut cache: ViewCache, file: u64, hint_seg: u64, mut segs_of: Map<u64, Vec<u64>>, p: Pick, part: CopyPart, mut starts: Set<u64>, mut u: Unpacked) -> bool needs { std.sys.Fs } {
+priv fn has_pick_text(segs: Vec<Segment>, segment_files: Vec<Vec<u32>>, mut cache: ViewCache, file: u64, hint_seg: u64, mut segs_of: Map<u64, Vec<u64>>, p: Pick, mut progress: CopyProgress, mut u: Unpacked) -> bool needs { std.sys.Fs } {
     if !cached_text(segs, mut cache, p.seg.to_u64(), p.doc.to_u64(), mut u) { return false }
     let hash = std.hash.wyhash(u.text(p.doc.to_u64()), 0)
-    if seg_has_hash(segs, mut cache, hint_seg, file, p.len.to_u64(), p.role, hash, part, mut starts, mut u) { return true }
+    if seg_has_hash(segs, mut cache, hint_seg, file, p.len.to_u64(), p.role, hash, mut progress, mut u) { return true }
     for n in file_segs(segment_files, file, mut segs_of) {
-        if n != hint_seg && seg_has_hash(segs, mut cache, n, file, p.len.to_u64(), p.role, hash, part, mut starts, mut u) { return true }
+        if n != hint_seg && seg_has_hash(segs, mut cache, n, file, p.len.to_u64(), p.role, hash, mut progress, mut u) { return true }
     }
-    part is .First && starts.len() > 0
+    progress.found
 }
 
 /// Whether source `owner_file` already holds the exact matched text of stretch `g`.
 priv fn stretch_in_session(segs: Vec<Segment>, segment_files: Vec<Vec<u32>>, mut cache: ViewCache, all: Tally, g: u64, owner_file: u64, owner_seg: u64, mut segs_of: Map<u64, Vec<u64>>, only_first: bool, mut u: Unpacked) -> bool needs { std.sys.Fs } {
-    let starts: Set<u64> = Set.new()
-    let pair = pair_pick(all, g, only_first)
-    let part: CopyPart = if pair.is_some() { .First } else { .Single }
-    if !has_pick_text(segs, segment_files, mut cache, owner_file, owner_seg, mut segs_of, all.picks[g * PICKS], part, mut starts, mut u) { return false }
-    if pair is .Some(p1) { return has_pick_text(segs, segment_files, mut cache, owner_file, owner_seg, mut segs_of, p1, .Second, mut starts, mut u) }
+    let width = copy_width(all, g, only_first)
+    let progress = CopyProgress { matched: Map.new(), step: 0, width, found: false }
+    for i in 0..width {
+        progress.step = i
+        progress.found = false
+        if !has_pick_text(segs, segment_files, mut cache, owner_file, owner_seg, mut segs_of, all.picks[g * PICKS + i], mut progress, mut u) { return false }
+    }
     true
 }
 
