@@ -94,7 +94,7 @@ On Windows Pro, [EFS](https://support.microsoft.com/en-us/windows/security/encry
 
 An agent running as you can still read anything you can.
 
-Marrow keeps working in a folder that EFS encrypts, and what it writes there is encrypted too. A [test on Windows](../.github/try-efs.ps1) checks this for every change. Only two lock files, which are always empty, are left out.
+Marrow keeps working in a folder that EFS encrypts, and what it writes there is encrypted too. A [test on Windows](../.github/try-efs.ps1) checks this for every change.
 
 ## How it works
 
