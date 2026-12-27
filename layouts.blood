@@ -53,8 +53,7 @@ priv fn setting_arg(d: [u8], name: [u8], at: u64) -> Option<Word> {
     if !is_secret_value(name, value, a.from != at) { return .None }
     if !mixed_password(value) && !starts_at(value, 0, "base64:") {
         if !strong_key(value) { return .None }
-        let lower = false
-        for b in value { if b >= 'a' && b <= 'z' { lower = true; break } }
+        let lower = for b in value { if b >= 'a' && b <= 'z' { break true } } else { false }
         if !lower { return .None }
     }
     .Some(a)
