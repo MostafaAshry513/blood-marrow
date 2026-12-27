@@ -4,7 +4,7 @@ namespace marrow
 /// Names that change how transcripts are read: commands whose calls and results are left out, such as
 /// history search finding itself, and programs that start sessions, so that nobody typed what those hold.
 /// `forgotten` has the ids of the sessions that are not to be read.
-pub struct Named { ignore: Vec<str>, programs: Vec<str>, forgotten: Vec<str> = [], exclude: Vec<str> = [] }
+pub struct Named { ignore: Vec<str>, programs: Vec<str>, forgotten: Vec<str> = [], exclude: Vec<ProjectFolder> = [] }
 
 /// The texts of one line. Roles: `m` typed by the person, `a` the agent's prose, `b` a prompt from
 /// a script or another agent, `c` a tool call, `t` a tool result, `s` what a call looked up in past sessions.

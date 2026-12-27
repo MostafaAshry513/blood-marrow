@@ -58,6 +58,7 @@ pub struct Root { account: str, agent: Agent, path: str }
 pub struct Catalog { parts: Vec<Part>, sources: Vec<Source>, next: u64 = 0, checked: u64 = 0, size: u64 = 0, saved: i64 = 0,
     /// Transcripts hidden in the view for one command. Never saved.
     hidden: u64 = 0
+    check: ProjectCheck = ProjectCheck {}
 }
 
 /// What a run read: transcripts, their lines, lines that made no sense, texts, and transcripts that could not
@@ -648,8 +649,8 @@ priv fn read_source(mut src: Source, i: u64, mut w: Writer, mut parts: Vec<Part>
 
 /// Read only far enough to identify each changed transcript. All these decisions must be made
 /// before the first segment is written, including when a child is found before its parent.
-priv fn check_projects(c: Catalog, roots: Vec<Root>, seen: Vec<Seen>, pending: Vec<(u64, Option<u64>)>, mut how: Reading)
-    needs { std.sys.Fs, std.sys.Stdio } {
+priv fn check_projects(c: Catalog, roots: Vec<Root>, seen: Vec<Seen>, pending: Vec<(u64, Option<u64>)>, mut how: Reading, mut check: ProjectCheck)
+    needs { std.sys.Fs } {
     let headers: Vec<Source> = []
     let w = Writer.new()
     let parts: Vec<Part> = []
@@ -657,24 +658,22 @@ priv fn check_projects(c: Catalog, roots: Vec<Root>, seen: Vec<Seen>, pending: V
     for (k, _) in pending {
         let root = roots[seen[k].root].clone()
         let src = Source { path: seen[k].path.clone(), agent: root.agent, account: root.account }
-        let check: Option<()> = try read_source(mut src, 0, mut w, mut parts, "", "", how, mut sum, true)
-        if check is .None {
+        let ok: Option<()> = try read_source(mut src, 0, mut w, mut parts, "", "", how, mut sum, true)
+        if ok is .None {
             src.cwd = ""
             src.sub = ""
         }
         headers.push(src)
     }
-    let where = projects(c.sources, headers, how.workspaces, how.named.exclude)
-    let unknown = Unknown {}
+    let where = projects(c.sources, headers, how.workspaces, mut check)
     for i in 0..headers.len() {
         let p = where[c.sources.len() + i]
-        if p == .Unknown { unknown.add(headers[i].agent) }
+        if p == .Unknown && pending[i].1 is .None { check.add(headers[i].agent) }
         if p != .Included { continue }
         if pending[i].1 is .Some(at) && where[at] == .Excluded { continue }
         let h = headers[i].clone()
         how.expected.insert(h.path, (h.session, h.sub, h.cwd))
     }
-    unknown.report()
 }
 
 /// Reads one share of the changed transcripts into segments of its own.
@@ -1345,7 +1344,8 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
         how.typed = typed_in(roots, copies)
         if named.exclude.len() > 0 { how.workspaces = typed_in(roots, copies, true) }
     }
-    if pending.len() > 0 && named.exclude.len() > 0 { check_projects(c, roots, seen, pending, mut how) }
+    let skipped = ProjectCheck.new(named.exclude)
+    if pending.len() > 0 && named.exclude.len() > 0 { check_projects(c, roots, seen, pending, mut how, mut skipped) }
     for (k, row) in pending {
         let f = seen[k].clone()
         if named.exclude.len() > 0 && how.expected.lookup(f.path) is .None { continue }
@@ -1369,7 +1369,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
         work.push((at, if packed { f.size * 8 } else if f.size > had { f.size - had } else { 0 }))
     }
     if work.len() == 0 && reread.len() == 0 && c.next > 0 && !changed {
-        if !copies.is_some() { found.save(home, places, named.forgotten, left, c.mark()) }
+        if !copies.is_some() { found.save(home, places, named.forgotten, left, c.mark(), skipped) }
         return (sum, c)
     }
     let total: u64 = 0
@@ -1413,7 +1413,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
         // Reading can have shown that more files belong to forgotten sessions.
         let back = false
         let left_now = c.kept_out(named.forgotten, mut back)
-        found.save(home, places, named.forgotten, left_now, c.mark())
+        found.save(home, places, named.forgotten, left_now, c.mark(), skipped)
     }
     (sum, c)
 }

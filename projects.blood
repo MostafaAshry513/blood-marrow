@@ -7,21 +7,39 @@ fn project_path(path: str) -> str {
     let p = slashed(path)
     if p.len() == 0 || p.split("/").contains("..") { return "" }
     for b in std.bytes.of_str(p) { if b < 32 { return "" } }
-    if std.path.is_fully_qualified_win(p) { return lowered(slashed(std.path.normalize_in(.Windows, p))) }
+    if std.path.is_fully_qualified_win(p) { return std.text.lower(slashed(std.path.normalize_in(.Windows, p))) }
     if !p.starts_with("/") { return "" }
-    std.path.normalize_in(.Posix, p)
+    std.text.lower(std.path.normalize_in(.Posix, p))
+}
+
+/// The spelling in the file is for diagnostics. Match complete folder names, ignoring case.
+@derive(Eq)
+pub struct ProjectFolder {
+    path: str, spelling: str, line: u64, leaf: str, encoded: str, trees: Vec<str>
+}
+
+/// Claude Code replaces punctuation, including separators, in the parent project's folder name.
+priv fn encoded_folder(path: str) -> str {
+    let o = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(path) { if b < 128 { o.push_byte(if is_alnum(b) { b } else { '-' }) } else if b >= 192 { o.push_byte('-') } }
+    o.to_str() ?? ""
 }
 
 /// A missing file is the only way to turn this off. A dangling link, a file being rewritten and a
 /// permissions error must not turn a search into one over the whole history.
-fn exclusions(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
+fn exclusions(home: str) -> Vec<ProjectFolder> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
     let name = "$home/exclude"
     let problem = Refused { why: "cannot read $name. Make it a regular file with one full folder path per line, or remove it to include all projects" }
     let kind = entry_kind(name) catch { _ => fail problem }
     let .Some(k) = kind else { return [] }
     if !(k is .File) { fail problem }
     let text = settings(name) catch { std.sys.IoError { .. } => fail problem, _ => ? }
-    let out: Vec<str> = []
+    let out: Vec<ProjectFolder> = []
+    let trees: Vec<str> = ["${project_path(home_dir())}/.codex/worktrees/"]
+    if std.sys.Env.var("CODEX_HOME") is .Some(dir) {
+        let base = project_path(dir)
+        if base.len() > 0 { trees.push("$base/worktrees/") }
+    }
     let lines = text.lines()
     for i in 0..lines.len() {
         let line = lines[i].trim()
@@ -31,7 +49,8 @@ fn exclusions(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { m
         if p.len() == 0 || path.contains("*") || path.contains("?") || path.contains("\"") || path.contains(" #") {
             fail Refused { why: "$name, line ${i + 1}: write one full folder path, from /, a drive or ~/ on, without .. or wildcards" }
         }
-        if !out.contains(p) { out.push(p) }
+        let names = p.split("/")
+        out.push(ProjectFolder { path: p.clone(), spelling: line.clone(), line: i + 1, leaf: names[names.len() - 1].clone(), encoded: encoded_folder(p), trees: trees.clone() })
     }
     if out.len() == 0 { fail problem }
     out
@@ -40,30 +59,83 @@ fn exclusions(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { m
 @derive(Copy, Eq)
 enum Project { Included, Excluded, Unknown }
 
-priv fn place_of(path: str, exclude: Vec<str>) -> Project {
+/// Codex worktrees often disappear before a transcript does. Only their old path survives.
+/// The first component after worktrees is a generated id. The second names the repository.
+priv fn in_tree(path: str, folder: ProjectFolder) -> bool {
+    if folder.leaf.len() == 0 { return false }
+    for root in folder.trees {
+        if !path.starts_with(root) { continue }
+        let parts = path[root.len()..path.len()].clone().split("/")
+        if parts.len() >= 2 && parts[0].len() > 0 && parts[1] == folder.leaf { return true }
+    }
+    false
+}
+
+priv fn place_of(path: str, mut check: ProjectCheck) -> Project {
     let p = project_path(path)
     if p.len() == 0 { return .Unknown }
-    for x in exclude {
-        if p == x || p.starts_with(x) && (x.ends_with("/") || p.byte(x.len()) == '/') { return .Excluded }
+    let place = Project.Included
+    for i in 0..check.paths.len() {
+        let x = check.paths[i].path.clone()
+        if p == x || p.starts_with(x) && (x.ends_with("/") || p.byte(x.len()) == '/') || in_tree(p, check.paths[i]) {
+            check.hits[i] = 1
+            place = .Excluded
+        }
     }
-    .Included
+    if place == .Included {
+        // Some sessions record only the generated id. No repository name can be recovered.
+        for root in check.paths[0].trees {
+            if p.starts_with(root) && std.text.find_byte_in(p, root.len(), p.len(), '/') == p.len() { return .Unknown }
+        }
+    }
+    place
+}
+
+/// When a repository name is the only connection to a worktree, call that out in the preview.
+fn worktree_match(path: str, folders: Vec<ProjectFolder>) -> bool {
+    let p = project_path(path)
+    for folder in folders { if in_tree(p, folder) { return true } }
+    false
+}
+
+/// Without a parent, a Claude worker can still tell us both folders. Its path is
+/// projects/ENCODED_PROJECT/SESSION/subagents/agent-ID.jsonl. This spelling can be ambiguous:
+/// it can keep a worker out but cannot itself authorize permanent removal.
+priv fn parent_clear(s: Source, mut check: ProjectCheck) -> bool {
+    let parts = slashed(s.path).split("/")
+    let n = parts.len()
+    if n < 5 || parts[n - 2] != "subagents" || parts[n - 3] != s.session || parts[n - 5] != "projects" { return false }
+    let parent = encoded_folder(std.text.lower(parts[n - 4]))
+    if !(parent.starts_with("-") || parent.len() > 3 && parent.byte(1) == '-' && parent.byte(2) == '-') || parent.len() >= 200 { return false }
+    let clear = true
+    for i in 0..check.paths.len() {
+        let x = check.paths[i].encoded.clone()
+        if parent == x || x == "-" || parent.starts_with("$x-") { check.hits[i] = 1; clear = false }
+        for tree in check.paths[i].trees {
+            if parent.starts_with(encoded_folder(tree)) && "$parent-".contains("-${encoded_folder(check.paths[i].leaf)}-") {
+                check.hits[i] = 1
+                clear = false
+            }
+        }
+    }
+    clear
 }
 
 /// In an old catalog an agy folder can be just a path from a tool call. Only a workspace
 /// confirmed by its history may stand for a project. A worker takes its parent's decision.
-priv fn recorded(s: Source, typed: Map<u64, str>, exclude: Vec<str>) -> Project {
-    if !(s.agent is .Agy) { return place_of(s.cwd, exclude) }
+priv fn recorded(s: Source, typed: Map<u64, str>, mut check: ProjectCheck) -> Project {
+    if !(s.agent is .Agy) { return place_of(s.cwd, mut check) }
     let id = if s.sub.len() == 0 { s.session.clone() } else { s.sub.clone() }
-    if typed.lookup(conversation_key(id)) is .Some(folder) { return place_of(folder, exclude) }
+    if typed.lookup(conversation_key(id)) is .Some(folder) { return place_of(folder, mut check) }
     let folder = typed.lookup(typed_key(s.first)) ?? ""
     if project_path(folder) != project_path(s.cwd) { return .Unknown }
-    place_of(folder, exclude)
+    place_of(folder, mut check)
 }
 
 /// Whether each transcript belongs to an excluded project. Parents may come after their workers,
 /// or in the earlier catalog. A Codex worker may name another worker as its parent. Resolve the
 /// links before any worker writes texts. An orphan or a cycle without a parent stays unknown.
-fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, exclude: Vec<str>) -> Vec<Project> {
+fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, mut check: ProjectCheck) -> Vec<Project> {
     let out: Vec<Project> = []
     let excluded: Set<str> = Set.new()
     let included: Set<str> = Set.new()
@@ -72,7 +144,7 @@ fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, exclude: V
     for i in 0..old.len() + new.len() {
         let s = if i < old.len() { old[i].clone() } else { new[i - old.len()].clone() }
         if s.dead { out.push(.Unknown); continue }
-        let p = if i < old.len() { recorded(s, typed, exclude) } else { place_of(s.cwd, exclude) }
+        let p = if i < old.len() { recorded(s, typed, mut check) } else { place_of(s.cwd, mut check) }
         let key = session_key(s)
         if s.sub.len() == 0 {
             if p == .Excluded { let _ = excluded.insert(key.clone()) }
@@ -97,43 +169,65 @@ fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, exclude: V
     for (i, key) in mains { if excluded.contains(key) { out[i] = .Unknown } }
     for (i, parent, child) in links {
         out[i] = if excluded.contains(parent) || excluded.contains(child) { .Excluded }
-            else if included.contains(parent) { .Included } else { .Unknown }
+            else if included.contains(parent) { .Included }
+            else if out[i] == .Included {
+                let s = if i < old.len() { old[i].clone() } else { new[i - old.len()].clone() }
+                if s.agent is .Claude && parent_clear(s, mut check) { .Included } else { .Unknown }
+            } else { .Unknown }
     }
     out
 }
 
-@derive(Copy)
-struct Unknown { n: u64 = 0, agy: u64 = 0 }
+/// The folder cache remembers only counts and which lines matched skipped files. These are
+/// for diagnostics. A missing or stale cache never changes access to a transcript.
+pub struct ProjectCheck {
+    paths: Vec<ProjectFolder> = []
+    hits: Vec<u8> = []
+    n: u64 = 0
+    agy: u64 = 0
+}
 
-fn Unknown.add(mut u: Unknown, agent: Agent) {
+fn ProjectCheck.new(paths: Vec<ProjectFolder>) -> ProjectCheck {
+    ProjectCheck { paths: paths.clone(), hits: Vec.filled(paths.len(), 0) }
+}
+
+fn ProjectCheck.add(mut u: ProjectCheck, agent: Agent) {
     u.n += 1
     if agent is .Agy { u.agy += 1 }
 }
 
-fn Unknown.report(u: Unknown) needs { std.sys.Stdio } {
-    if u.n == 0 { return }
-    let which = if u.n == 1 { "1 transcript" } else { "${u.n} transcripts" }
-    let more = if u.agy > 0 { " Of these, ${u.agy} ${if u.agy == 1 { "is" } else { "are" }} from agy. Keep history.jsonl next to brain and run marrow index" } else { "" }
+fn ProjectCheck.report(u: ProjectCheck, home: str) needs { std.sys.Stdio, std.sys.Fs } {
+    if u.paths.len() == 0 { return }
+    let skipped = skipped_projects(home, u.paths)
+    for i in 0..u.paths.len() {
+        if u.hits[i] == 0 && skipped.hits[i] == 0 {
+            warn("$home/exclude, line ${u.paths[i].line}: no known transcript matches ${u.paths[i].spelling}. Check the folder name")
+        }
+    }
+    let n = u.n + skipped.n
+    let agy = u.agy + skipped.agy
+    if n == 0 { return }
+    let which = if n == 1 { "1 transcript" } else { "$n transcripts" }
+    let more = if agy > 0 { " Of these, $agy ${if agy == 1 { "is" } else { "are" }} from agy. Keep history.jsonl next to brain and run marrow index" } else { "" }
     warn("exclude is in use. Left out $which because the project folder or parent session is unknown. These stay out of the removal list.$more")
 }
 
 /// A view for one command, made after opening (or reopening) the catalog. Never saved.
-fn visible(home: str, move c: Catalog) -> Catalog needs { Machine } fails { std.sys.IoError, marrow.Refused } {
+fn visible(home: str, move c: Catalog, explain: bool = false) -> Catalog needs { Machine } fails { std.sys.IoError, marrow.Refused } {
     let paths = exclusions(home)?
     if paths.len() == 0 { return c }
     let where = stored_projects(home, mut c, paths)?
-    let unknown = Unknown {}
     for i in 0..where.len() {
         if c.sources[i].dead || where[i] == .Included { continue }
-        if where[i] == .Unknown { unknown.add(c.sources[i].agent) }
+        if where[i] == .Unknown { c.check.add(c.sources[i].agent) }
         c.hidden += 1
         c.sources[i] = Source { path: "", dead: true }
     }
-    unknown.report()
+    if explain { c.check.report(home) }
     c
 }
 
-fn stored_projects(home: str, mut c: Catalog, paths: Vec<str>) -> Vec<Project>
+fn stored_projects(home: str, mut c: Catalog, paths: Vec<ProjectFolder>) -> Vec<Project>
     needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, marrow.Refused } {
     let typed: Map<u64, str> = Map.new()
     if for s in c.sources { if !s.dead && s.agent is .Agy { break true } } else { false } {
@@ -144,5 +238,6 @@ fn stored_projects(home: str, mut c: Catalog, paths: Vec<str>) -> Vec<Project>
             if typed.lookup(conversation_key(id)) is .Some(folder) { s.cwd = slashed(folder) }
         }
     }
-    projects(c.sources, [], typed, paths)
+    c.check = ProjectCheck.new(paths)
+    projects(c.sources, [], typed, mut c.check)
 }

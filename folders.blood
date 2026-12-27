@@ -17,7 +17,7 @@ const DIR_ROW: u64 = 20
 const FILE_ROW: u64 = 20
 
 /// What the file `folders` holds. `catalog` tells with which catalog all this was compared.
-pub struct Folders { catalog: u64 = 0, dirs: std.bytes.Bytes, paths: std.bytes.Bytes, files: std.bytes.Bytes, names: std.bytes.Bytes }
+pub struct Folders { catalog: u64 = 0, dirs: std.bytes.Bytes, paths: std.bytes.Bytes, files: std.bytes.Bytes, names: std.bytes.Bytes, skipped: Vec<u8> = [] }
 
 priv fn Folders.new() -> Folders {
     Folders { dirs: std.bytes.Bytes.new(), paths: std.bytes.Bytes.new(), files: std.bytes.Bytes.new(), names: std.bytes.Bytes.new() }
@@ -65,26 +65,33 @@ priv fn Folders.add_dir(mut f: Folders, path: str, root: u64, stamp: u64) {
 }
 
 /// What all of `folders` depends on besides the disk. With other roots or other forgotten sessions it starts anew.
-priv fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, exclude: Vec<str>) -> u64 {
+priv fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, exclude: Vec<ProjectFolder>) -> u64 {
     let o = std.bytes.Bytes.new()
     for r in roots { o.push_str("${r.account}\n${r.agent.name()}\n${r.path}\n") }
     for x in forgotten { o.push_str("\n$x") }
-    for path in exclude { o.push_str("\n\texclude\t$path") }
+    for x in exclude {
+        o.push_str("\n\texclude\t${x.path}")
+        for root in x.trees { o.push_str("\t$root") }
+    }
     std.hash.wyhash(o, 0)
 }
 
 /// Reads the file. One that is missing, damaged, of another version or made for something else is as good as none.
-priv fn Folders.load(home: str, asked: u64) -> Folders needs { std.sys.Fs } {
+priv fn Folders.load(home: str, asked: u64, notes: bool = false) -> Folders needs { std.sys.Fs } {
     let d = std.sys.Fs.read("$home/$FOLDERS") ?? []
     let n = d.len()
-    if n < 64 || std.bytes.load_u64_le(d, 0) != FOLDERS_HEAD || std.bytes.load_u64_le(d, 8) != asked || std.hash.wyhash(d[0..n - 8], 0) != std.bytes.load_u64_le(d, n - 8) { return Folders.new() }
+    if n < 64 || std.bytes.load_u64_le(d, 0) != FOLDERS_HEAD || !notes && std.bytes.load_u64_le(d, 8) != asked || std.hash.wyhash(d[0..n - 8], 0) != std.bytes.load_u64_le(d, n - 8) { return Folders.new() }
     let f = Folders.new()
     f.catalog = std.bytes.load_u64_le(d, 16)
     let (a, b, c) = (56 + std.bytes.load_u64_le(d, 24), std.bytes.load_u64_le(d, 32), std.bytes.load_u64_le(d, 40))
+    let end = a + b + c + std.bytes.load_u64_le(d, 48)
+    if end > n - 8 { return Folders.new() }
+    for x in d[end..n - 8] { f.skipped.push(x) }
+    if notes { return f }
     f.dirs.push_bytes(d[56..a])
     f.paths.push_bytes(d[a..a + b])
     f.files.push_bytes(d[a + b..a + b + c])
-    f.names.push_bytes(d[a + b + c..n - 8])
+    f.names.push_bytes(d[a + b + c..end])
     f
 }
 
@@ -96,6 +103,7 @@ priv fn Folders.save(f: Folders, home: str, asked: u64) -> bool needs { std.sys.
     o.push_bytes(f.paths)
     o.push_bytes(f.files)
     o.push_bytes(f.names)
+    o.push_bytes(f.skipped)
     o.push_u64_le(std.hash.wyhash(o, 0))
     try {
         std.sys.Fs.write_atomic("$home/$FOLDERS", o)?
@@ -170,7 +178,7 @@ priv fn above(path: str) -> str {
 const LOOK_TASK: u64 = 1000
 
 /// Looks for every transcript under `roots`. `now` is in nanoseconds. With `all`, every folder is opened.
-pub fn look(home: str, roots: Vec<Root>, forgotten: Vec<str>, now: i64, all: bool, exclude: Vec<str> = []) -> Look needs { std.sys.Fs, Bulk, std.tasks.Tasks } {
+pub fn look(home: str, roots: Vec<Root>, forgotten: Vec<str>, now: i64, all: bool, exclude: Vec<ProjectFolder> = []) -> Look needs { std.sys.Fs, Bulk, std.tasks.Tasks } {
     let asked = asked_of(roots, forgotten, exclude)
     let old = if all { Folders.new() } else { Folders.load(home, asked) }
     let n = old.count()
@@ -347,7 +355,7 @@ priv fn count_in(path: str, root: u64, files: u64, mut holds: Map<u64, u64>) {
 /// Writes down what was seen, for the next look. When that fails, as on a full disk, the next look has more to
 /// do and finds the same. `catalog` tells of the catalog that now has all of it, and
 /// `left` has the files of the forgotten sessions `ids`.
-pub fn Look.save(l: Look, home: str, roots: Vec<Root>, ids: Vec<str>, left: Set<u64>, catalog: u64) needs { std.sys.Fs } {
+pub fn Look.save(l: Look, home: str, roots: Vec<Root>, ids: Vec<str>, left: Set<u64>, catalog: u64, skipped: ProjectCheck = ProjectCheck {}) needs { std.sys.Fs } {
     let hidden = l.hidden(roots, ids, left)
     let before: Set<u64> = Set.new()
     let news = l.moved.len() > 0 || l.old.catalog != catalog || l.states.contains(LOST)
@@ -380,5 +388,36 @@ pub fn Look.save(l: Look, home: str, roots: Vec<Root>, ids: Vec<str>, left: Set<
         y.add_dir(o.path, o.root, stamp)
         if stamp != 0 || !before.contains(key) { news = true }
     }
+    if skipped.paths.len() > 0 {
+        y.skipped = l.old.with_skipped(skipped)
+        if y.skipped != l.old.skipped { news = true }
+    }
     if news { let _ = y.save(home, l.asked) }
+}
+
+/// Skipped files do not enter the catalog. Remember matches and counts beside the file
+/// stamps so that a later stats command does not report a spelling mistake. A full index
+/// starts with no stamps. Between full looks a changed file can also be an old one, so
+/// carry forward the larger count instead of counting it twice.
+priv fn Folders.with_skipped(f: Folders, check: ProjectCheck) -> Vec<u8> {
+    let prior = f.skipped_check(check.paths)
+    let d = std.bytes.Bytes.new()
+    d.push_u64_le(asked_of([], [], check.paths))
+    d.push_u64_le(std.num.max(prior.n, check.n))
+    d.push_u64_le(std.num.max(prior.agy, check.agy))
+    for i in 0..check.hits.len() { d.push_byte(prior.hits[i] | check.hits[i]) }
+    [b for b in d.view_of()]
+}
+
+priv fn Folders.skipped_check(f: Folders, paths: Vec<ProjectFolder>) -> ProjectCheck {
+    let check = ProjectCheck.new(paths)
+    if f.skipped.len() != 24 + paths.len() || std.bytes.load_u64_le(f.skipped, 0) != asked_of([], [], paths) { return check }
+    check.n = std.bytes.load_u64_le(f.skipped, 8)
+    check.agy = std.bytes.load_u64_le(f.skipped, 16)
+    for i in 0..paths.len() { check.hits[i] = f.skipped[24 + i] }
+    check
+}
+
+fn skipped_projects(home: str, paths: Vec<ProjectFolder>) -> ProjectCheck needs { std.sys.Fs } {
+    Folders.load(home, 0, true).skipped_check(paths)
 }

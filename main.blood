@@ -659,7 +659,9 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
     if f.session is .Some(id) {
         let own = own_session()
         if id == "this" && own.len() == 0 { fail Refused { why: "which session is asking is not known here; give its id, which marrow list shows" } }
-        let (g, at) = locate(mut c, if id == "this" { own } else { id.clone() })?
+        let (g, at) = locate(mut c, if id == "this" { own } else { id.clone() }) catch {
+            Refused { why } => { c.check.report(home); fail Refused { why } }
+        }
         q.within = if c.sources[at].sub.len() > 0 || c.sources[at].part { [at] } else { g }
         let fits_all = [i for i in q.within if (q.account.len() == 0 || c.sources[i].account == q.account) && (q.project.len() == 0 || in_project(c.sources[i], q.project))]
         if fits_all.len() == 0 {
@@ -698,6 +700,7 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
         }
         if found.len() == 0 { out.clear() }
     }
+    if found.len() == 0 { c.check.report(home) }
     for hit in found { tell_apart(mut c, hit.sources) }
     let cache = ViewCache.new()
     defer ViewCache.close(move cache)
@@ -1192,7 +1195,9 @@ priv fn show(home: str, move have: Option<Catalog>, s: Show)
     let segs: Vec<Segment> = []
     defer close_all(move segs)
     let c = visible(home, open_index(home, move have, mut segs)?)?
-    let (g, at) = locate(mut c, s.what[0])?
+    let (g, at) = locate(mut c, s.what[0]) catch {
+        Refused { why } => { c.check.report(home); fail Refused { why } }
+    }
     let requested = at
     let (line, focus) = parse_show(s.what)?
     let note = ""
@@ -1575,10 +1580,9 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
     let by_id: Map<str, u64> = Map.new()
     for id in ids { by_id.insert(id.clone(), groups.len()); groups.push([]) }
     if f.excluded {
-        let unknown = Unknown {}
         for i in 0..where.len() {
             if c.sources[i].dead { continue }
-            if where[i] == .Unknown { unknown.add(c.sources[i].agent) }
+            if where[i] == .Unknown { c.check.add(c.sources[i].agent) }
             if where[i] != .Excluded { continue }
             let id = whole_id(c.sources[i])
             if by_id.lookup(id) is .None {
@@ -1587,7 +1591,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
                 groups.push([])
             }
         }
-        unknown.report()
+        c.check.report(home)
     }
     for i in 0..c.sources.len() {
         if c.sources[i].dead { continue }
@@ -1615,6 +1619,14 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
         stored.push((id.clone(), texts, subs))
         if f.yes { continue }
         heading(c, g, false, mut out)
+        if f.excluded {
+            for i in g {
+                if worktree_match(c.sources[i].cwd, paths) {
+                    out.push_str("   This includes a Codex worktree matched by name: ${c.sources[i].cwd}\n")
+                    break
+                }
+            }
+        }
         let accounts: Vec<str> = []
         for i in g { if !accounts.contains(c.sources[i].account) { accounts.push(c.sources[i].account.clone()) } }
         out.push_str("   $id\n   ${counted(texts, "text")}${if accounts.len() > 1 { " in the accounts ${std.text.join(accounts, " and ")}" } else { "" }}. ")
@@ -1799,7 +1811,7 @@ priv fn contents(c: Catalog) -> str {
 }
 
 priv fn stats(home: str) needs { Machine, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, marrow.Refused } {
-    let c = visible(home, Catalog.load(home)?)?
+    let c = visible(home, Catalog.load(home)?, true)?
     let left = c.unread()
     let gone = forgotten_in(home)?.len()
     say("${contents(c)}, in $home\n${if gone > 0 { "$gone ${if gone == 1 { "session is" } else { "sessions are" }} forgotten; the ids are in $home/$FORGOTTEN\n" } else { "" }}${if left > 0 { "$left transcripts are not read yet; the next command goes on with them\n" } else { "" }}")?
@@ -1955,7 +1967,7 @@ priv fn answer(typed: Vec<str>)
         let i = cli.parse<marrow.Index>(rest)?
         if update(home, if i.fresh { .Fresh } else { .Full }, Copies {})? is .Some(r) {
             let a = r.0.clone()
-            let c = visible(home, r.1)?
+            let c = visible(home, r.1, true)?
             name_failed(a, c)?
             let tenths = t.elapsed_ms() / 100
             let odd = if a.bad > 0 { ", ${a.bad} lines made no sense" } else { "" }

@@ -1,0 +1,94 @@
+/// Project aliases and the warnings that help check an exclusion list.
+namespace marrow
+
+test "a project covers Codex worktrees by repository name under both homes" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        h.env.push(("CODEX_HOME", "${h.path}/other"))
+        let first = codex_start("\"id\": \"$FIRST\"").replace("/tmp/demo", "${h.path}/.codex/worktrees/ab12/Shop")
+        let second = codex_start("\"id\": \"$SECOND\"").replace("/tmp/demo", "${h.path}/other/worktrees/ef34/shop/Web")
+        let third = codex_start("\"id\": \"$THIRD\"").replace("/tmp/demo", "${h.path}/.codex/worktrees/ab12/shopping")
+        put(h.file("one"), "$first${typed("swimming walrus")}")?
+        put(h.file("two"), "$second${typed("flying heron")}")?
+        put(h.file("three"), "$third${typed("running badger")}")?
+        assert h.finds("walrus")?
+        put("${h.path}/exclude", "~/work/shop")?
+        assert !h.finds("walrus")? && !h.finds("heron")? && h.finds("badger")?
+        let preview = h.run(["forget", "--excluded"])?
+        assert preview.contains(FIRST) && preview.contains(SECOND) && !preview.contains(THIRD)
+    }? }
+}
+
+test "folder matching ignores case even below a Codex worktree" {
+    provide { Real } { at_home { mut h =>
+        put("${h.path}/exclude", "~/WorK/Shop")?
+        put(h.file(), said("swimming walrus").replace("/tmp/demo", "${h.path}/work/shop/api"))?
+        put(h.file("b"), said("flying heron", session: "aaaa1111").replace("/tmp/demo", "${h.path}/.codex/worktrees/1234/shop/api"))?
+        h.run(["index"])?
+        assert Catalog.load(h.path)?.sources.len() == 0
+    }? }
+}
+
+test "a Claude worker without a parent must have two known folders" {
+    provide { Real } { at_home { mut h =>
+        let projects = "${h.src}/projects"
+        h.roots([("me", "claude", projects.clone())])?
+        for (id, group, cwd, word) in [
+            ("aaaa1111", "-tmp-open", "/tmp/other", "heron"),
+            ("bbbb2222", "-tmp-demo-web", "/tmp/other", "walrus"),
+            ("cccc3333", "-tmp-open", "/tmp/dEMo", "badger"),
+            ("dddd4444", "-tmp-open", "", "turtle"),
+            ("eeee5555", "no-folder", "/tmp/other", "robin"),
+            ("ffff6666", "-tmp-closed_shop", "/tmp/other", "goose")
+        ] {
+            let dir = "$projects/$group/$id/subagents"
+            std.sys.Fs.make_dir_all(dir)?
+            put("$dir/agent-$id.jsonl", from_sub("find the $word", id, id).replace("/tmp/demo", cwd))?
+        }
+        put("${h.path}/exclude", "/tmp/demo\n/tmp/closed_shop")?
+        assert h.finds("heron")?
+        for word in ["walrus", "badger", "turtle", "robin", "goose"] { assert !h.finds(word)? }
+        assert Catalog.load(h.path)?.sources.len() == 1
+    }? }
+}
+
+test "only an unmatched line warns and a successful search stays quiet" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("swimming walrus", session: "aaaa1111"))?
+        put(h.file("two"), said("flying heron", session: "bbbb2222").replace("/tmp/demo", "/tmp/other"))?
+        put(h.file("three"), said("running badger", session: "cccc3333").replace("/tmp/demo", ""))?
+        put("${h.path}/exclude", "/tmp/demo\n# a comment\n/tmp/dmeo")?
+        let check: Vec<Vec<str>> = [["index"], ["stats"], ["forget", "--excluded"], ["walrus", "--json"], ["show", "aaaa1111"]]
+        for cmd in check {
+            let err = h.ran(cmd)?.err
+            assert err.contains("exclude") && err.contains("line 3") && err.contains("/tmp/dmeo") && !err.contains("line 1") && err.contains("unknown")
+        }
+        let silent: Vec<Vec<str>> = [["heron"], ["heron", "--json"], ["files"], ["list"], ["show", "bbbb2222"]]
+        for cmd in silent {
+            let err = h.ran(cmd)?.err
+            assert !err.contains("exclude") && !err.contains("unknown")
+        }
+    }? }
+}
+
+test "a generated worktree id without a repository name stays unknown" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        let start = codex_start("\"id\": \"$FIRST\"").replace("/tmp/demo", "${h.path}/.codex/worktrees/ab12")
+        put(h.file(), "$start${typed("swimming walrus")}")?
+        assert h.finds("walrus")?
+        put("${h.path}/exclude", "~/work/shop")?
+        assert !h.finds("walrus")?
+        assert h.run(["forget", "--excluded"])?.contains("no sessions")
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")?
+    }? }
+}
+
+test "a difference of case includes accented letters" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("flying heron").replace("/tmp/demo", "/tmp/École/études"))?
+        put("${h.path}/exclude", "/tmp/éCOLE")?
+        assert !h.finds("heron")?
+    }? }
+}

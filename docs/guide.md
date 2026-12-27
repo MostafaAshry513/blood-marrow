@@ -33,13 +33,22 @@ Two more files are optional, with one name on each line:
 
 ### Leave a project out
 
-Put the full path of each project folder on its own line in `~/.marrow/exclude`, for example `~/work/shop`.
+Put one project folder per line in `~/.marrow/exclude`.
 
-This works for Claude Code, Codex, agy and Pi. It covers folders below that one and the session's subagents. Use the path the agent records as its working folder. If you also use a link or another name for it, list that name too. Use UTF-8. Blank lines and lines starting with `#` are fine. A list with no paths, a relative path, `..`, a wildcard or a file Marrow cannot read stops the command. Delete the file to include all projects again.
+```
+~/work/shop
+~/work/website
+```
 
-Marrow reads enough of each new transcript to tell which project it belongs to. It skips the ones you exclude. If it cannot tell the folder or find the parent, it leaves the transcript out and tells you. This often happens with agy. Keep its `history.jsonl` next to `brain` and run `marrow index`. A path in a tool call alone does not tell Marrow where a session started.
+This leaves out those folders, everything below them and the sessions' subagents. It works for Claude Code, Codex, agy and Pi. Capitals make no difference. Marrow reads just enough of a new transcript to decide whether to skip it.
 
-Existing sessions disappear from search straight away. Their text stays on disk in case you change your mind. To take them out for good, run `marrow forget --excluded` to see the sessions and which transcripts are gone. Then run `marrow forget --excluded --yes` if you are sure. This can destroy the only copy. It skips unknown projects. If an id is shared with another project, Marrow refuses to forget it. Sessions you forget stay forgotten even if you remove the list.
+Sessions already in the index disappear from search. Remove a line to bring them back. To erase the stored text, run `marrow forget --excluded` to see which sessions would go and which transcripts are missing. Check the list before running `marrow forget --excluded --yes`. You can lose the only copy. Forgotten sessions stay out even if you remove the file.
+
+- Codex worktrees under `~/.codex/worktrees` or `$CODEX_HOME/worktrees` count by repository name. For example, `~/work/shop` also covers `~/.codex/worktrees/ab12/shop`. This can include another repository named `shop`. List other worktrees and links separately.
+- Marrow hides sessions whose project or parent it cannot tell. It won't erase them with this command. An id shared with a different project stops removal.
+- With a list in place, most agy sessions can disappear. Keep `history.jsonl` next to `brain` and run `marrow index`. Without it, Marrow leaves out all agy sessions. A path in a tool call alone can't tell it the project.
+- Run `marrow index` to check the list. It reports lines that match nothing and counts the transcripts it could not place. `marrow stats` also shows the warnings.
+- Use a UTF-8 file and full paths. Blank lines and lines starting with `#` are fine. Marrow stops for an unreadable file, a list with no paths, a relative path, `..` or a wildcard. Delete the file to include all projects again.
 
 ### What it keeps
 
