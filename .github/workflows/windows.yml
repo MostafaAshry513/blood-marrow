@@ -56,6 +56,9 @@ jobs:
       - run: .github/try.ps1
       - run: .github/try.ps1
         shell: powershell
+      - name: Check the index in an EFS folder
+        run: .github/try-efs.ps1
+        shell: pwsh
       - name: Pack
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { (./marrow.exe --version).Split(' ')[1] }
