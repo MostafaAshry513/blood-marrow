@@ -80,9 +80,21 @@ For earlier losses, run `marrow forget --deleted`. It counts sessions, files and
 ## Privacy
 
 - Marrow makes no network connections, and its index stays on your computer. What a search prints goes to the agent that ran it, and so to the company whose model that agent uses, like everything else your agent reads.
-- The index is in `~/.marrow`. Only your user account can read it (on Windows, administrators can too), and it is not encrypted. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `exclude`, `remove-deleted`, `ignore` and `programs` belong in that folder then, too.
+- The index is in `~/.marrow`. By default only your user account can read it (on Windows, administrators can too). Marrow doesn't encrypt it. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `exclude`, `remove-deleted`, `ignore` and `programs` belong in that folder then, too.
 - Marrow replaces likely passwords and keys with `[secret]` before it stores text. It checks common settings, commands, password files, login forms, cookies, authorization headers and signed links. When upgrading an old index, it also checks text whose transcript is gone. It can miss a secret or hide an ordinary word. Treat the index as you treat the transcripts. `marrow raw` prints the original line with nothing masked. [SECURITY.md](../SECURITY.md) says more.
 - To remove everything it stored, delete `~/.marrow`. The list of sessions you had it forget goes too, so if Marrow runs again, it reads those again.
+
+### Encrypt the index on Windows
+
+To protect a lost or stolen PC, use [Device Encryption](https://support.microsoft.com/en-us/windows/security/encryption/device-encryption-in-windows) or [BitLocker](https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/) on the drives holding your index and transcripts. [Save the recovery key](https://support.microsoft.com/en-us/windows/security/encryption/back-up-your-bitlocker-recovery-key). Once Windows unlocks a drive, file permissions decide who can read it.
+
+On Windows Pro, [EFS](https://support.microsoft.com/en-us/windows/security/encryption/how-to-encrypt-a-file-or-folder) can also keep other accounts from reading your files on an unlocked NTFS drive. Right-click `.marrow` in your user folder or the folder you set with `MARROW_HOME`. Choose **Properties → Advanced → Encrypt contents to secure data**. Include all subfolders and files. Do the same for your [transcript folders](#what-it-reads-and-what-it-keeps). Windows Home lacks EFS but may have Device Encryption.
+
+[Back up your EFS certificate and private key](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cipher) with `cipher /x` and keep the backup off the PC. If an administrator resets your password or you reinstall Windows, you can lose access without that backup.
+
+An agent running as you can still read anything you can.
+
+In our [Windows test](../.github/try-efs.ps1), every index file with data stayed encrypted when Marrow built the index, read a new message and upgraded an older index. Only `lock` and `opening` lacked the EFS flag. Both were empty.
 
 ## How it works
 
