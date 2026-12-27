@@ -94,7 +94,7 @@ On Windows Pro, [EFS](https://support.microsoft.com/en-us/windows/security/encry
 
 An agent running as you can still read anything you can.
 
-In our [Windows test](../.github/try-efs.ps1), every index file with data stayed encrypted when Marrow built the index, read a new message and upgraded an older index. Only `lock` and `opening` lacked the EFS flag. Both were empty.
+Marrow keeps working in a folder that EFS encrypts, and what it writes there is encrypted too. A [test on Windows](../.github/try-efs.ps1) checks this for every change. Only two lock files, which are always empty, are left out.
 
 ## How it works
 
