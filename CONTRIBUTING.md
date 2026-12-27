@@ -29,7 +29,7 @@ The tests run the whole program on made-up transcripts. They make their own home
 | `disks.blood` | tells on which disks the date of a folder can be trusted |
 | `walk.blood` | opens folders and lists the transcripts in them |
 | `record.blood` | reads one line of a transcript of each agent |
-| `trim.blood` | decides what is kept and masks secrets |
+| `trim.blood` and `keys.blood` | decide what is kept and mask likely secrets |
 | `library.blood` | keeps the list of transcripts and brings the index up to date |
 | `writer.blood`, `segment.blood` | write and read the files of the index |
 | `merge.blood` | joins small files of the index into larger ones |
