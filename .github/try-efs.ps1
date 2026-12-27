@@ -12,24 +12,40 @@ function Test-Tree($folder, $encrypted) {
     $entries = @(Get-Item -LiteralPath $folder -Force) + @(Get-ChildItem -LiteralPath $folder -Force -Recurse)
     foreach ($entry in $entries) {
         $marked = ($entry.Attributes -band [IO.FileAttributes]::Encrypted) -ne 0
-        if ($marked -eq $encrypted) { continue }
-        if ($encrypted -and -not $entry.PSIsContainer -and ($entry.Name -cin 'lock', 'opening') -and $entry.Length -eq 0) {
-            "EFS flag absent on empty lock file $($entry.FullName) (0 bytes)"
+        if ($entry.PSIsContainer) {
+            if ($marked -ne $encrypted) { throw "Expected Encrypted=$encrypted on folder $($entry.FullName)" }
             continue
         }
-        throw "Expected Encrypted=$encrypted on $($entry.FullName), length $($entry.Length)"
+        # NTFS directory entries can report old attributes. Also ask the open file.
+        $stream = [IO.File]::OpenRead($entry.FullName)
+        try {
+            $actual = ([IO.File]::GetAttributes($stream.SafeFileHandle) -band [IO.FileAttributes]::Encrypted) -ne 0
+            $length = $stream.Length
+        } finally { $stream.Dispose() }
+        if ($marked -eq $encrypted -and $actual -eq $encrypted) { continue }
+        $status = "$($entry.FullName) ($length bytes). EFS in listing=$marked, on handle=$actual"
+        if ($encrypted -and ($entry.Name -cin 'lock', 'opening') -and $length -eq 0 -and $entry.Length -eq 0) {
+            $status
+            continue
+        }
+        throw "Expected Encrypted=$encrypted on $status"
     }
     "Checked $($entries.Count) files and folders under $folder (Encrypted=$encrypted)"
 }
 
 # Marrow opens its two lock files for reading and writing, creating them if absent.
 # Compare a separate file opened that way with a new file written before the first close.
-function Test-FirstWrite($folder, $mode, $reopen) {
-    $path = "$folder\control-$mode-$reopen"
+function Test-FirstWrite($folder, $mode, $reopen, $lock = $false) {
+    $path = "$folder\control-$mode-$reopen-$lock"
     $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
     if ($reopen) {
-        [IO.File]::Open($path, $mode, 'ReadWrite', $share).Dispose()
-        "Control $mode, empty after close. Attributes $([IO.File]::GetAttributes($path))"
+        $empty = [IO.File]::Open($path, $mode, 'ReadWrite', $share)
+        try {
+            # Blood takes a one-byte lock beyond the end of the file.
+            if ($lock) { $empty.Lock(0x7FFFFFFF00000000L, 1) }
+        } finally { $empty.Dispose() }
+        $listed = Get-ChildItem -LiteralPath $folder -File -Force | Where-Object { $_.FullName -eq $path }
+        "Control $mode, lock=$lock, empty after close. Listing $($listed.Attributes), direct $([IO.File]::GetAttributes($path))"
     }
     $file = [IO.File]::Open($path, $mode, 'ReadWrite', $share)
     try { $file.WriteByte(1) } finally { $file.Dispose() }
@@ -120,6 +136,7 @@ try {
     Test-FirstWrite $private 'CreateNew' $false
     Test-FirstWrite $private 'OpenOrCreate' $false
     Test-FirstWrite $private 'OpenOrCreate' $true
+    Test-FirstWrite $private 'OpenOrCreate' $true $true
 } finally {
     $env:MARROW_HOME = $previous
     if (Test-Path -LiteralPath $top) { Remove-Item -LiteralPath $top -Recurse -Force }
