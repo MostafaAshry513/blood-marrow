@@ -42,7 +42,7 @@ Put one project folder per line in `~/.marrow/exclude`.
 
 This leaves out those folders, everything below them and the sessions' subagents. It works for Claude Code, Codex, agy and Pi. Capitals make no difference. Marrow reads just enough of a new transcript to decide whether to skip it.
 
-Sessions already in the index disappear from search. Remove a line to bring them back. To erase the stored text, run `marrow forget --excluded` to see which sessions would go and which transcripts are missing. Check the list before running `marrow forget --excluded --yes`. You can lose the only copy. Forgotten sessions stay out even if you remove the file.
+Sessions already in the index disappear from search. Remove a line to bring them back. To erase the stored text, run `marrow forget --excluded` to see which sessions would go and which transcripts are missing. It shows the newest 20 sessions. To see more, add `--limit 100` to the preview. Check the whole selection before running `marrow forget --excluded --yes`. You can lose the only copy. Forgotten sessions stay out even if you remove the file.
 
 - Codex worktrees under `~/.codex/worktrees` or `$CODEX_HOME/worktrees` count by repository name. For example, `~/work/shop` also covers `~/.codex/worktrees/ab12/shop`. This can include another repository named `shop`. List other worktrees and links separately.
 - Marrow hides sessions whose project or parent it cannot tell. It won't erase them with this command. An id shared with a different project stops removal.
@@ -71,9 +71,11 @@ To remove a whole session for good, first run `marrow forget ID` to see what wou
 
 Put just `yes` in `~/.marrow/remove-deleted` and run `marrow index`. Marrow remembers which files are present. The next time it updates the index after one disappears, it removes that file's text from the index on disk. **Marrow can't tell a deletion by Claude Code from one by you.** Both count. Remove the setting file to stop. If you restore a transcript, Marrow can read it again.
 
-For transcripts already missing, run `marrow forget --deleted`. It lists the sessions, files and text counts. Older versions did not mark imports. To see those missing files too, run `marrow forget --deleted --include-older`. Some may be the only copies from a backup. Check the list before adding `--yes` to the same command.
+For earlier losses, run `marrow forget --deleted`. It counts sessions, files and texts and shows the newest 20 sessions. To see more, add `--limit 100`. Check the whole selection before adding `--yes`. The limit is for previews only.
 
-Marrow keeps known imports. It checks for moves, including to the Codex archive. If the containing folder disappears or Marrow can't read it, the text stays. Changing the roots starts tracking afresh. Check `marrow forget --deleted` for anything you still want to remove. Copies of the index in backups or set aside by an older version are separate.
+- Marrow keeps known imports. Older versions did not mark imports. To see those missing files too, run `marrow forget --deleted --include-older`. They may be the only copies from a backup.
+- If Claude Code removes both a session's main transcript and its folder from a project, its subagents go too. If the whole project folder disappears, Marrow keeps the text. To include those files in the preview, add `--include-missing-projects`. This requires another readable project under the same root. Check that you haven't moved the project elsewhere.
+- Marrow checks for moves within the folders it reads, including the Codex archive. Turn off automatic removal before moving files elsewhere. An unreadable folder stops removal. Changing the roots starts tracking afresh. Backups and older indexes set aside during an upgrade can still hold the text.
 
 ## Privacy
 

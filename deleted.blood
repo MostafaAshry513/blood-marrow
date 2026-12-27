@@ -3,14 +3,17 @@
 namespace marrow
 
 @derive(Copy)
-struct Removal { manual: bool = false, yes: bool = false, older: bool = false }
+struct Removal { manual: bool = false, yes: bool = false, older: bool = false, projects: bool = false, limit: u64 = 20, skip: bool = false }
 
 struct Missing {
     slot: u64, root: u64, owner: std.sys.FileId, parent: std.sys.FileId,
-    file: Option<std.sys.FileId> = .None
+    file: Option<std.sys.FileId> = .None, room: str = "", project: str = ""
 }
 
-struct Candidates { files: Vec<Missing> = [], unknown: u64 = 0, backups: u64 = 0, skipped: u64 = 0 }
+struct Candidates {
+    files: Vec<Missing> = [], unknown: u64 = 0, backups: u64 = 0, skipped: u64 = 0,
+    folders: u64 = 0, projects: u64 = 0, outside: u64 = 0
+}
 
 /// A nested root, changed account or folder no longer covered by the settings is ambiguous.
 priv fn owner_of(s: Source, roots: Vec<Root>) -> Option<u64> {
@@ -51,17 +54,44 @@ priv fn missing_files(c: Catalog, roots: Vec<Root>, observed: Vec<Seen>, include
             continue
         }
         if !action.manual && old is .None { continue }
-        let .Some(r) = owner_of(s, roots) else { out.skipped += 1; continue }
-        if old is .Some(w) {
-            out.files.push(Missing { slot: i, root: r, owner: w.root, parent: w.parent, file: .Some(w.file) })
-        } else {
-            if s.origin is .Unknown && !action.older { out.unknown += 1; continue }
-            let .Some(owner) = folder_id(roots[r].path) else { out.skipped += 1; continue }
-            let .Some(parent) = folder_id(above(s.path)) else { out.skipped += 1; continue }
-            out.files.push(Missing { slot: i, root: r, owner, parent })
-        }
+        let .Some(r) = owner_of(s, roots) else { out.outside += 1; continue }
+        if old is .None && s.origin is .Unknown && !action.older { out.unknown += 1; continue }
+        let want = try consider(s, roots[r], i, r, old, action, mut out)
+        if want is .Err(_) { out.skipped += 1 }
     }
     out
+}
+
+/// Prefer the direct parent. A vanished Claude worker folder is a special case. The
+/// session folder and its main file must both be gone from the original project.
+/// A whole project can only be requested explicitly, under a populated root.
+priv fn consider(s: Source, r: Root, slot: u64, root: u64, old: Option<Witness>, action: Removal, mut out: Candidates)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(now) = folder_id(r.path) else { out.outside += 1; return }
+    let owner = now
+    let file: Option<std.sys.FileId> = .None
+    if old is .Some(w) { owner = w.root; file = .Some(w.file) }
+    let dir = above(s.path)
+    if entry_kind(dir)? is .Some(_) {
+        let .Some(here) = folder_id(dir) else { out.skipped += 1; return }
+        let parent = if old is .Some(w) { w.parent } else { here }
+        out.files.push(Missing { slot, root, owner, parent, file })
+        return
+    }
+    if !(s.agent is .Claude) { out.folders += 1; return }
+    let room = worker_room(s, r)
+    let project = if room.len() == 0 { dir } else { above(room) }
+    if room.len() > 0 {
+        if entry_kind(room)? is .Some(_) { out.folders += 1; return }
+        if folder_id(project) is .Some(here) {
+            let parent = if old is .Some(w) { w.project } else { here }
+            out.files.push(Missing { slot, root, owner, parent, file, room })
+            return
+        }
+    }
+    if above(project) != r.path || entry_kind(project)? is .Some(_) { out.folders += 1; return }
+    if !action.manual || !action.projects { out.projects += 1; return }
+    out.files.push(Missing { slot, root, owner, parent: owner, file, room, project })
 }
 
 /// Check both Codex locations even if just one was listed in roots. They may sit
@@ -104,10 +134,11 @@ priv fn removal_scope(roots: Vec<Root>, named: Named) -> Option<u64> needs { std
 /// A second listing, independent of the folder cache. Check for moves by file identity,
 /// filename in either Codex folder and session id. A failed read cancels the decision.
 struct Present {
-    dirs: Set<str>, paths: Set<str>, codex: Set<str>, files: Set<str>, sessions: Set<str>
+    dirs: Set<str>, paths: Set<str>, codex: Set<str>, files: Set<str>, sessions: Set<str>,
+    populated: Set<str> = Set.new(), claude: Set<str> = Set.new()
 }
 
-priv fn inspect_again(c: Catalog, roots: Vec<Root>) -> Option<Present>
+priv fn inspect_again(c: Catalog, roots: Vec<Root>, projects: bool) -> Option<Present>
     needs { std.sys.Fs } fails { std.sys.IoError } {
     let p = Present { dirs: Set.new(), paths: Set.new(), codex: Set.new(), files: Set.new(), sessions: Set.new() }
     // The normal walk skips files with other extensions and tolerates a disappearing
@@ -128,6 +159,9 @@ priv fn inspect_again(c: Catalog, roots: Vec<Root>) -> Option<Present>
                     continue
                 }
                 let _ = p.paths.insert(key_of(path, .Claude))
+                if r.agent is .Claude && (e.name.ends_with(".jsonl") || e.name.ends_with(".jsonl.zst")) {
+                    let _ = p.claude.insert(file_id(Source { path: path.clone() }))
+                }
                 if r.agent is .Codex {
                     let _ = p.codex.insert(file_id(Source { path: path.clone(), agent: .Codex }))
                 }
@@ -140,14 +174,33 @@ priv fn inspect_again(c: Catalog, roots: Vec<Root>) -> Option<Present>
     }
     for s in c.sources {
         if s.dead || s.path.len() == 0 { continue }
-        if p.paths.contains(key_of(s.path, .Claude)) { let _ = p.sessions.insert(session_mark(s)) }
+        if !p.paths.contains(key_of(s.path, .Claude)) { continue }
+        let _ = p.sessions.insert(session_mark(s))
+        if projects && s.agent is .Claude && !s.fault && !(s.origin is .Backup) && s.said > 0 &&
+            owner_of(s, roots) is .Some(i) && above(s.path) != roots[i].path {
+            if !p.populated.contains(roots[i].path) && entry_kind(s.path)? is .Some(.File) {
+                let fd = std.sys.Fs.open(s.path, .Read)?
+                defer std.sys.close_quiet(move fd)
+                if std.sys.Fs.size(fd)? > 0 { let _ = p.populated.insert(roots[i].path.clone()) }
+            }
+        }
     }
     .Some(p)
 }
 
 priv fn absent(s: Source, r: Root, m: Missing, p: Present) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !p.dirs.contains(r.path) || p.sessions.contains(session_mark(s)) { return false }
     let parent = above(s.path)
-    if !p.dirs.contains(r.path) || !p.dirs.contains(parent) || p.sessions.contains(session_mark(s)) { return false }
+    if m.room.len() > 0 {
+        if p.claude.contains(s.session) || p.dirs.contains(m.room) || entry_kind(m.room)? is .Some(_) ||
+            entry_kind("${m.room}.jsonl")? is .Some(_) || entry_kind("${m.room}.jsonl.zst")? is .Some(_) { return false }
+        parent = above(m.room)
+    }
+    if m.project.len() > 0 {
+        if !p.populated.contains(r.path) || p.dirs.contains(m.project) || entry_kind(m.project)? is .Some(_) { return false }
+        parent = r.path.clone()
+    }
+    if !p.dirs.contains(parent) { return false }
     if m.file is .Some(id) && p.files.contains(file_mark(id)) { return false }
     if s.agent is .Codex {
         // An archived worker keeps its own id. Its session field names the parent.
@@ -167,7 +220,8 @@ priv fn selection(c: Catalog, roots: Vec<Root>, missing: Vec<Missing>) -> Option
     needs { std.sys.Fs } {
     let take = Vec.filled(c.sources.len(), false)
     if missing.len() == 0 { return .Some(take) }
-    let seen = inspect_again(c, roots) catch { std.sys.IoError { .. } => return .None }
+    let projects = for m in missing { if m.project.len() > 0 { break true } } else { false }
+    let seen = inspect_again(c, roots, projects) catch { std.sys.IoError { .. } => return .None }
     let .Some(p) = move seen else { return .None }
     let keys: Set<str> = Set.new()
     for m in missing {
@@ -177,6 +231,15 @@ priv fn selection(c: Catalog, roots: Vec<Root>, missing: Vec<Missing>) -> Option
     }
     for m in missing {
         take[m.slot] = absent(c.sources[m.slot], roots[m.root], m, p) catch { std.sys.IoError { .. } => return .None }
+    }
+    // If any main transcript stayed, its missing folder alone cannot justify removing workers.
+    let kept: Set<str> = Set.new()
+    for i in 0..c.sources.len() {
+        let s = c.sources[i]
+        if !take[i] && !s.dead && s.agent is .Claude && s.sub.len() == 0 { let _ = kept.insert(whole_id(s)) }
+    }
+    for m in missing {
+        if m.room.len() > 0 && kept.contains(c.sources[m.slot].session) { take[m.slot] = false }
     }
     .Some(take)
 }
@@ -214,30 +277,30 @@ fn finish_removing(c: Catalog, home: str) needs { std.sys.Fs, std.sys.Stdio } fa
 }
 
 priv fn describe_missing(c: Catalog, plan: Candidates, take: Vec<bool>, action: Removal)
-    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
-    let (texts, files) = (0u64, 0u64)
-    let ids: Set<str> = Set.new()
-    for m in plan.files {
-        if !take[m.slot] { continue }
-        let s = c.sources[m.slot].clone()
-        let id = whole_id(s)
-        let _ = ids.insert(id.clone())
-        texts += s.said
-        files += 1
-        out.push_str("  $id   ${counted(s.said, "text")}   ${s.path}\n")
+    let command = "marrow forget --deleted"
+    if action.older { command.push(" --include-older") }
+    if action.projects { command.push(" --include-missing-projects") }
+    let files: u64 = 0
+    for m in plan.files { if take[m.slot] { files += 1 } }
+    if files > 0 { preview(c, take, action.limit, command, [], mut out)? }
+    else { out.push_str("No deleted transcripts selected. Nothing has been removed.\n") }
+    if plan.backups > 0 { out.push_str("Keeping ${counted(plan.backups, "backup import")}.\n") }
+    if plan.outside > 0 { out.push_str("Keeping ${counted(plan.outside, "transcript")} with no single available root.\n") }
+    if plan.folders > 0 { out.push_str("Keeping ${counted(plan.folders, "transcript")} whose containing folder is missing.\n") }
+    if plan.projects > 0 {
+        out.push_str("Keeping ${counted(plan.projects, "transcript")} because a Claude Code project folder is missing. To preview these too, run $command --include-missing-projects.\n")
     }
     let uncertain = plan.skipped + plan.files.len() - files
-    if plan.backups > 0 { out.push_str("Keeping ${counted(plan.backups, "backup import")}.\n") }
-    if uncertain > 0 { out.push_str("Keeping ${counted(uncertain, "transcript")} whose deletion could not be confirmed.\n") }
+    if uncertain > 0 { out.push_str("Keeping ${counted(uncertain, "transcript")} with a possible move, changed folder or incomplete check.\n") }
     if plan.unknown > 0 {
-        out.push_str("An older version did not record the origin of ${counted(plan.unknown, "missing transcript")}. These may be backup imports. To preview them too, run marrow forget --deleted --include-older.\n")
+        out.push_str("An older version did not record the origin of ${counted(plan.unknown, "missing transcript")}. These may be backup imports. To preview them too, run $command --include-older.\n")
     }
-    if files == 0 { out.push_str("No deleted transcripts selected. Nothing has been removed.\n") }
-    else {
-        let option = if action.older { " --include-older" } else { "" }
+    if files > 0 {
         if action.older { out.push_str("This selection can include backup imports made by an older version.\n") }
-        out.push_str("${counted(ids.len(), "session")}, ${counted(files, "transcript")}, ${counted(texts, "text")}. The index may hold the only copy. Nothing has been removed yet.\n  marrow forget --deleted$option --yes\n")
+        if action.projects { out.push_str("A missing project may have moved outside the folders Marrow checks.\n") }
+        out.push_str("Nothing has been removed yet. To remove all ${counted(files, "selected transcript")} from the index, run\n  $command --yes\n")
     }
     say(out.to_str() ?? "")?
 }

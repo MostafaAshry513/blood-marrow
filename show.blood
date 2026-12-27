@@ -182,7 +182,7 @@ fn names_another(c: Catalog, file: u64, id: str) -> bool {
 }
 
 /// The agent, and the account when the person named theirs.
-priv fn agent_name(s: Source) -> str {
+fn agent_name(s: Source) -> str {
     let agent = match s.agent { .Claude => "Claude", .Codex => "Codex", .Agy => "agy", .Pi => "Pi" }
     if s.account.len() > 0 { "$agent ${s.account}" } else { agent.clone() }
 }

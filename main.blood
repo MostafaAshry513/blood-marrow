@@ -302,7 +302,7 @@ priv fn update(home: str, effort: Effort, copies: Copies, removal: Removal = Rem
         let active = Catalog.load(home)?
         if active.next > 0 { finish_removing(active, home)? }
     }
-    let check = !copies.is_some() && (removal.manual || setting is .Some(_))
+    let check = !removal.skip && !copies.is_some() && (removal.manual || setting is .Some(_))
     let tracked = note_at(home, TRACKED)?
     if setting is .None && tracked is .Ours { let _ = remove_ours("$home/$TRACKED")? }
     if check && (removing is .Other || tracked is .Other) {
@@ -405,9 +405,9 @@ fn how_long(seconds: u64) -> str {
 
 /// The catalog as it is after reading what is new. When another run is busy with that, or nothing can be
 /// written, there is none, and the index is used as it is.
-priv fn current(home: str) -> Option<Catalog>
+priv fn current(home: str, skip_removal: bool = false) -> Option<Catalog>
     needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
-    try { return match update(home, .Quick, Copies {})? { .Some(r) => .Some(r.1), .None => .None } } catch {
+    try { return match update(home, .Quick, Copies {}, Removal { skip: skip_removal })? { .Some(r) => .Some(r.1), .None => .None } } catch {
         std.sys.IoError { kind, path } => {
             if !path.starts_with(home) { fail std.sys.IoError { kind, path } }
             let shut = kind == .Denied || kind == std.sys.io_of(std.os.EROFS, path).kind
@@ -1626,6 +1626,14 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
         }
     }
     if f.excluded && ids.len() == 0 { say("There are no sessions of the excluded projects in this index. Nothing was forgotten\n")?; return }
+    if f.excluded && !f.yes {
+        let take = Vec.filled(c.sources.len(), false)
+        for g in groups { for i in g { take[i] = true } }
+        preview(c, take, f.limit ?? 20, "marrow forget --excluded", paths, mut out)?
+        out.push_str("Nothing has been removed yet. To remove all selected sessions for good, run\n  marrow forget --excluded --yes\n")
+        say(out.to_str() ?? "")?
+        return
+    }
     let any_gone = false
     let left: Vec<str> = []
     let stored: Vec<(str, u64, u64)> = []
@@ -1642,14 +1650,6 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
         stored.push((id.clone(), texts, subs))
         if f.yes { continue }
         heading(c, g, false, mut out)
-        if f.excluded {
-            for i in g {
-                if worktree_match(c.sources[i].cwd, paths) {
-                    out.push_str("   This includes a Codex worktree matched by name: ${c.sources[i].cwd}\n")
-                    break
-                }
-            }
-        }
         let accounts: Vec<str> = []
         for i in g { if !accounts.contains(c.sources[i].account) { accounts.push(c.sources[i].account.clone()) } }
         out.push_str("   $id\n   ${counted(texts, "text")}${if accounts.len() > 1 { " in the accounts ${std.text.join(accounts, " and ")}" } else { "" }}. ")
@@ -1659,7 +1659,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
     }
     if !f.yes {
         if ids.len() > 0 {
-            out.push_str("Nothing has been removed yet. This takes everything above out of the index for good${if any_gone { ", and what has no transcript can't be brought back" } else { "" }}:\n  marrow forget ${if f.excluded { "--excluded" } else { std.text.join(ids, " ") }} --yes\n")
+            out.push_str("Nothing has been removed yet. This takes everything above out of the index for good${if any_gone { ", and what has no transcript can't be brought back" } else { "" }}:\n  marrow forget ${std.text.join(ids, " ")} --yes\n")
         }
         say(out.to_str() ?? "")?
         return
@@ -1680,6 +1680,12 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
     write_forgotten(home, ids)?
     let now = Catalog.load(home)?
     let r = finish_forgetting(mut now, home)?
+    if f.excluded && stored.len() > 20 {
+        let total: u64 = 0
+        for (_, texts, _) in stored { total += texts }
+        out.push_str("${counted(total, "text")} from ${counted(ids.len(), "excluded session")} ${if r.stuck { "will be removed" } else { "removed" }} from the index. Marrow won't read these sessions again.\n")
+        stored.clear()
+    }
     for (id, texts, subs) in stored {
         out.push_str("$id: ${counted(texts, "text")}${if subs > 0 { ", with those of ${counted(subs, "subagent")}," } else { "" }} ${if r.stuck { "will go" } else if texts == 1 { "is gone" } else { "are gone" }} from the index, and marrow won't read the session again\n")
     }
@@ -1740,6 +1746,8 @@ pub struct Forget {
     @cli.Command(help: "The sessions hidden by the exclude file whose project is known") excluded: bool,
     @cli.Command(help: "Remove the indexed text of missing transcripts. A restored file can come back") deleted: bool,
     @cli.Command(help: "With --deleted, include missing files of unknown origin. These can be old backup imports") include_older: bool,
+    @cli.Command(help: "With --deleted, include missing Claude Code project folders under a root with other projects") include_missing_projects: bool,
+    @cli.Command(value_name: "N", help: "Show the N newest sessions with --deleted or --excluded (20). Preview only") limit: Option<u64>,
     @cli.Command(help: "Do it") yes: bool,
 }
 
@@ -2026,12 +2034,19 @@ priv fn answer(typed: Vec<str>)
     if args[0] == "list" { let l = cli.parse<marrow.Listing>(no_words("list", rest)?)?; list(home, visible(home, current(home)? ?? Catalog.load(home)?)?, l)?; return }
     if args[0] == "forget" {
         let f = cli.parse<marrow.Forget>(rest)?
+        if f.limit is .Some(n) {
+            if n == 0 { fail Refused { why: "--limit must be at least 1" } }
+            if f.yes || !(f.deleted || f.excluded) {
+                fail Refused { why: "--limit is only for previewing --deleted or --excluded. With --yes the whole selection would go" }
+            }
+        }
         if f.deleted {
             if f.excluded || f.what.len() > 0 { fail Refused { why: "use marrow forget --deleted without ids or --excluded" } }
-            let _ = update(home, .Full, Copies {}, Removal { manual: true, yes: f.yes, older: f.include_older })?
+            let _ = update(home, .Full, Copies {}, Removal { manual: true, yes: f.yes, older: f.include_older, projects: f.include_missing_projects, limit: f.limit ?? 20 })?
         } else {
+            if f.include_missing_projects { fail Refused { why: "use --include-missing-projects only with marrow forget --deleted" } }
             if f.include_older { fail Refused { why: "use --include-older only with marrow forget --deleted" } }
-            forget(home, current(home)?, f)?
+            forget(home, current(home, true)?, f)?
         }
         return
     }

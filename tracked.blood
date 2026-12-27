@@ -38,13 +38,13 @@ fn version_of(s: Source) -> u64 {
     std.hash.wyhash(o, 0)
 }
 
-struct Witness { mark: u64, root: std.sys.FileId, parent: std.sys.FileId, file: std.sys.FileId }
+struct Witness { mark: u64, root: std.sys.FileId, parent: std.sys.FileId, file: std.sys.FileId, project: std.sys.FileId }
 
 /// One snapshot per setting and set of roots. No transcript paths or text are written here.
 struct Tracked { first: u64, old: Map<u64, Witness>, bytes: std.bytes.Bytes }
 
-const TRACKED_HEAD: u64 = 0x0164_656b_6361_7274
-const TRACKED_ROW: u64 = 88
+const TRACKED_HEAD: u64 = 0x0264_656b_6361_7274
+const TRACKED_ROW: u64 = 112
 const REMOVING_HEAD: str = "marrow removing 1\n"
 
 @derive(Copy)
@@ -82,7 +82,7 @@ fn Tracked.read(home: str, setting: u64, scope: u64) -> Tracked needs { std.sys.
     while i < end {
         let slot = std.bytes.load_u64_le(d, i)
         let mark = std.bytes.load_u64_le(d, i + 8)
-        t.old.insert(slot, Witness { mark, root: read_id(d, i + 16), parent: read_id(d, i + 40), file: read_id(d, i + 64) })
+        t.old.insert(slot, Witness { mark, root: read_id(d, i + 16), parent: read_id(d, i + 40), file: read_id(d, i + 64), project: read_id(d, i + 88) })
         i += TRACKED_ROW
     }
     t
@@ -95,7 +95,7 @@ priv fn read_id(d: [u8], i: u64) -> std.sys.FileId {
 fn Tracked.keep(mut t: Tracked, slot: u64, w: Witness) {
     t.bytes.push_u64_le(slot)
     t.bytes.push_u64_le(w.mark)
-    for id in [w.root, w.parent, w.file] {
+    for id in [w.root, w.parent, w.file, w.project] {
         t.bytes.push_u64_le(id.dev)
         t.bytes.push_u64_le(id.low)
         t.bytes.push_u64_le(id.high)
@@ -115,6 +115,16 @@ fn folder_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
     s.file_id()
 }
 
+/// A Claude worker can be nested several folders under PROJECT/SESSION/subagents.
+/// Derive the session folder from the actual path and check the id against it.
+fn worker_room(s: Source, root: Root) -> str {
+    if !(s.agent is .Claude) || s.sub.len() == 0 || s.session.len() == 0 || s.session.contains("/") { return "" }
+    let marker = "/${s.session}/subagents/"
+    let i = s.path.find(marker) catch { std.NotFound {} => return "" }
+    if i < root.path.len() { return "" }
+    s.path[0..i + 1 + s.session.len()].clone()
+}
+
 /// The folder listing may come from a cache. Check the real file when registering it.
 fn observe(s: Source, root: Root) -> Option<Witness> needs { std.sys.Fs } {
     let .Some(a) = folder_id(root.path) else { return .None }
@@ -123,5 +133,7 @@ fn observe(s: Source, root: Root) -> Option<Witness> needs { std.sys.Fs } {
     let .Some(file) = st.file_id() else { return .None }
     if !(st.kind is .File) || st.len != s.size || st.modified.ns != s.mtime { return .None }
     if s.origin is .Unknown && !(is_same(s) ?? false) { return .None }
-    .Some(Witness { mark: version_of(s), root: a, parent: b, file })
+    let room = worker_room(s, root)
+    let project = if room.len() == 0 { b } else { folder_id(above(room)) ?? b }
+    .Some(Witness { mark: version_of(s), root: a, parent: b, file, project })
 }

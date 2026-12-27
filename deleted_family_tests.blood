@@ -1,0 +1,127 @@
+/// Whole-session expiration and the distinct case where an entire project moved.
+namespace marrow
+
+fn Home.family(h: Home, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let room = "${h.src}/$id"
+    std.sys.Fs.make_dir_all("$room/subagents/part/children")?
+    put(h.file(id), said("reedthrush", session: id.clone()))?
+    put("$room/subagents/agent-one.jsonl", from_sub("reedhawk", id, "one"))?
+    put("$room/subagents/part/children/agent-two.jsonl", from_sub("reedcrane", id, "two"))?
+    put("${above(h.src)}/near.jsonl", said("riverquail", session: "12fdef09"))?
+    room
+}
+
+test "Claude removes the main transcript and its own folder with nested workers" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let id = "dead1001"
+        let room = h.family(id)?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file(id))?
+        std.sys.Fs.remove_tree(room)?
+        assert h.finds("riverquail")?
+        for word in ["reedthrush", "reedhawk", "reedcrane", "dead1001"] { assert h.having(word)?.len() == 0 }
+        h.run(["index"])?
+        assert !h.finds("reedhawk")? && !h.finds("reedcrane")?
+    }? }
+}
+
+test "a surviving main file or session folder stops a purge of a missing subfolder" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let id = "dead1002"
+        let room = h.family(id)?
+        h.run(["index"])?
+        std.sys.Fs.remove_tree("$room/subagents")?
+        std.sys.Fs.remove(h.file(id))?
+        h.run(["index"])?
+        assert h.finds("reedhawk")? && h.finds("reedcrane")? && !h.finds("reedthrush")?
+        put(h.file(id), said("reedswan", session: id.clone()))?
+        std.sys.Fs.remove_tree(room)?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("reedhawk")? && h.finds("reedcrane")? && h.finds("reedswan")?
+    }? }
+}
+
+test "workers stay when the session is moved or the original project is replaced" {
+    for which in 0..4 {
+        provide { Real } { at_home { mut h =>
+            h.follow_deletions()?
+            let id = "dead1003"
+            let room = h.family(id)?
+            h.run(["index"])?
+            if which == 0 {
+                std.sys.Fs.rename(h.file(id), "${h.src}/keep.old")?
+                std.sys.Fs.remove_tree(room)?
+            } else if which == 1 {
+                std.sys.Fs.remove(h.file(id))?
+                std.sys.Fs.rename(room, "${h.src}/renamed")?
+            } else if which == 2 {
+                std.sys.Fs.rename(h.src, "${h.path}/moved")?
+                std.sys.Fs.make_dir_all(h.src)?
+            } else {
+                std.sys.Fs.remove(h.file(id))?
+                std.sys.Fs.remove_tree(room)?
+                put(h.file("moved"), said("newowner", session: id.clone()))?
+            }
+            h.run(["index"])?
+            assert h.finds("reedhawk")? && h.finds("reedcrane")?
+        }? }
+    }
+}
+
+test "earlier whole-session losses include workers during an explicit preview and removal" {
+    provide { Real } { at_home { mut h =>
+        let id = "dead1004"
+        let room = h.family(id)?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file(id))?
+        std.sys.Fs.remove_tree(room)?
+        h.follow_deletions()?
+        h.run(["index"])?
+        let shown = h.run(["forget", "--deleted"])?
+        assert shown.contains("1 session") && shown.contains("3 transcripts") && shown.contains("3 texts")
+        assert h.having("reedhawk")?.len() > 0
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.having("reedhawk")?.len() == 0 && h.having("reedcrane")?.len() == 0
+        assert h.finds("riverquail")?
+    }? }
+}
+
+test "a whole missing project needs a separate choice and a second readable project" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let _ = h.family("dead1005")?
+        let sibling = "${above(h.src)}/second"
+        std.sys.Fs.make_dir_all(sibling)?
+        put("$sibling/other.jsonl", said("neighbourgoose", session: "dead1022"))?
+        h.run(["index"])?
+        std.sys.Fs.remove_tree(h.src)?
+        assert h.finds("reedhawk")?
+        let usual = h.run(["forget", "--deleted"])?
+        assert usual.contains("project folder") && usual.contains("--include-missing-projects")
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("reedthrush")? && h.finds("reedcrane")?
+        let more = h.run(["forget", "--deleted", "--include-missing-projects"])?
+        assert more.contains("dead1005") && more.contains("3 texts") && !more.contains("dead1022")
+        assert h.having("reedhawk")?.len() > 0
+        h.run(["forget", "--deleted", "--include-missing-projects", "--yes"])?
+        assert h.having("reedhawk")?.len() == 0 && !h.finds("reedthrush")? && h.finds("neighbourgoose")?
+    }? }
+}
+
+test "an empty root, a renamed project and an unavailable disk remain protected on request" {
+    for which in 0..3 {
+        provide { Real } { at_home { mut h =>
+            let _ = h.family("dead1006")?
+            h.run(["index"])?
+            if which == 0 { std.sys.Fs.remove_tree(h.src)? }
+            if which == 1 { std.sys.Fs.rename(h.src, "${h.src}-moved")? }
+            if which == 2 { std.sys.Fs.rename(above(h.src), "${h.path}/away")? }
+            let more = h.run(["forget", "--deleted", "--include-missing-projects"])?
+            assert !more.contains("dead1006")
+            h.run(["forget", "--deleted", "--include-missing-projects", "--yes"])?
+            assert h.having("reedhawk")?.len() > 0 && h.finds("reedthrush")?
+        }? }
+    }
+}

@@ -1,0 +1,76 @@
+/// A preview is counted in full, even when only the most recent sessions are shown.
+namespace marrow
+
+fn Home.for_preview(h: Home) needs { Outside, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    for i in 10..35 {
+        let file = h.file("f$i")
+        let line = said("lilacowl", session: "ff0000$i")
+        put(file, line.replace(STAMP, "2026-12-01T10:00:$i.000Z"))?
+    }
+    put(h.file("sub"), from_sub("pinecanary", "ff000033", "a1"))?
+    h.run(["index"])?
+    for i in 10..35 { std.sys.Fs.remove(h.file("f$i"))? }
+    std.sys.Fs.remove(h.file("sub"))?
+}
+
+test "the deleted preview groups by session and shows the twenty newest" {
+    provide { Real } { at_home { mut h =>
+        h.for_preview()?
+        let p = h.run(["forget", "--deleted"])?
+        assert p.starts_with("25 sessions, 26 transcripts, 26 texts")
+        assert p.contains("5 more sessions") && p.contains("--limit 25") && p.contains("only copy")
+        assert p.contains("Claude me   25 sessions, 26 transcripts, 26 texts") && p.contains("ff000015") && !p.contains("ff000014")
+        assert p.find("ff000034")? < p.find("ff000033")? && p.split("ff000033").len() == 2
+        assert p.contains("2 transcripts, 2 texts")
+        let one = h.run(["forget", "--deleted", "--limit", "1"])?
+        assert one.contains("24 more sessions") && one.contains("ff000034") && !one.contains("ff000033")
+        let all = h.run(["forget", "--deleted", "--limit", "25"])?
+        assert all.contains("ff000010") && !all.contains("more sessions") && h.finds("lilacowl")?
+    }? }
+}
+
+test "the excluded preview is bounded and still counts all the earlier losses" {
+    provide { Real } { at_home { mut h =>
+        h.for_preview()?
+        put("${h.path}/exclude", "/tmp/demo")?
+        let p = h.run(["forget", "--excluded"])?
+        assert p.starts_with("25 sessions, 26 transcripts, 26 texts")
+        assert p.contains("5 more sessions") && p.contains("only copy") && p.contains("forget --excluded --limit 25")
+        assert p.contains("ff000015") && !p.contains("ff000014") && p.split("ff000033").len() == 2
+        assert p.contains("(2 missing)") && p.contains("26 missing transcripts")
+        let one = h.run(["forget", "--excluded", "--limit", "1"])?
+        assert one.contains("24 more sessions") && one.contains("ff000034") && !one.contains("ff000033")
+        let done = h.run(["forget", "--excluded", "--yes"])?
+        assert done.lines().len() < 12 && done.contains("26 texts")
+        assert h.having("lilacowl")?.len() == 0 && h.having("pinecanary")?.len() == 0
+    }? }
+}
+
+test "a preview limit cannot be mistaken for a limit on erasure" {
+    provide { Real } { at_home { mut h =>
+        h.for_preview()?
+        put("${h.path}/exclude", "/tmp/demo")?
+        for arg in ["--excluded", "--deleted"] {
+            assert h.refused(["forget", arg.clone(), "--limit", "1", "--yes"])?.contains("--limit")
+            assert h.refused(["forget", arg.clone(), "--limit", "0"])?.contains("--limit")
+        }
+        assert h.refused(["forget", "--excluded", "--include-missing-projects"])?.contains("--deleted")
+        assert h.refused(["forget", "ff000010", "--limit", "1"])?.contains("--limit")
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("lilacowl")?
+    }? }
+}
+
+test "previewing another kind of removal cannot start automatic deletion" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("shorepiper", session: "cc000001"))?
+        put(h.file("elsewhere"), said("shoreduck", session: "cc000002"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        h.run(["forget", "cc000002"])?
+        assert h.having("shorepiper")?.len() > 0
+        h.run(["index"])?
+        assert h.having("shorepiper")?.len() == 0 && h.finds("shoreduck")?
+    }? }
+}
