@@ -1,0 +1,218 @@
+/// No permission to remove anything follows from a missing cache record or a failed read.
+namespace marrow
+
+test "a corrupt or missing observation cache cannot erase an older session" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        for i in 0..3 {
+            put(h.file("a$i"), said("windmill$i", session: "aacd190$i"))?
+            h.run(["index"])?
+            let name = "${h.path}/$TRACKED"
+            assert std.sys.Fs.exists(name)?
+            if i == 0 { std.sys.Fs.remove(name)? }
+            if i == 1 {
+                let v = std.sys.Fs.read(name)?
+                v[25] ^= 123
+                std.sys.Fs.write(name, v)?
+            }
+            if i == 2 { put(name, "short")? }
+            std.sys.Fs.remove(h.file("a$i"))?
+            assert h.finds("windmill$i")?
+        }
+    }? }
+}
+
+test "an index predating import tracking needs a second explicit choice for earlier losses" {
+    provide { Real } { at_home { mut h =>
+        let file = "${h.path}/catalog"
+        put(h.file("past"), said("larchcuckoo", session: "dead0001"))?
+        h.run(["index"])?
+        let lines = std.sys.Fs.read_text(file)?.lines()
+        let start = lines[1].split("\t")
+        lines[1] = "next\t${start[1]}\t${start[2]}"
+        put(file, "${std.text.join(lines, "\n")}\n")?
+        std.sys.Fs.remove(h.file("past"))?
+        h.follow_deletions()?
+        assert h.finds("larchcuckoo")?
+        let preview = h.run(["forget", "--deleted"])?
+        assert preview.contains("backup imports") && preview.contains("--include-older")
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("larchcuckoo")?
+        let more = h.run(["forget", "--deleted", "--include-older"])?
+        assert more.contains("dead0001") && more.contains("1 text") && more.contains("backup imports")
+        assert h.finds("larchcuckoo")?
+        h.run(["forget", "--deleted", "--include-older", "--yes"])?
+        assert h.having("larchcuckoo")?.len() == 0 && !h.finds("larchcuckoo")?
+    }? }
+}
+
+test "a preview stays a preview even with automatic removal on" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("summerswan", session: "acdc1020"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        assert h.run(["forget", "--deleted"])?.contains("acdc1020")
+        assert h.having("summerswan")?.len() > 0
+        let invalid: Vec<Vec<str>> = [["forget", "--deleted", "--excluded", "--yes"], ["forget", "--deleted", "acdc1020", "--yes"],
+            ["forget", "acdc1020", "--include-older", "--yes"]]
+        for args in invalid {
+            assert h.ran(args)?.code != 0 && h.having("summerswan")?.len() > 0
+        }
+        put(h.file(), said("summerswan", session: "acdc1020"))?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("summerswan")?
+    }? }
+}
+
+test "an absent source under a replaced root is retained even if the old parent moves back" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("shoebillpaper", session: "ddcc9911"))?
+        h.run(["index"])?
+        let root = above(h.src)
+        std.sys.Fs.rename(root, "$root-away")?
+        assert h.finds("shoebillpaper")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.rename("$root-away/-tmp-demo", h.src)?
+        std.sys.Fs.remove(h.file())?
+        assert h.finds("shoebillpaper")?
+    }? }
+}
+
+test "renames to a different extension and another folder cannot trigger a purge" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file("one"), said("foxgloveparrot", session: "ffff1001"))?
+        put(h.file("two"), said("foxglovegoose", session: "ffff1002"))?
+        put(h.file("three"), said("foxgloveduck", session: "ffff1003"))?
+        h.run(["index"])?
+        std.sys.Fs.rename(h.file("one"), "${h.src}/one.old")?
+        std.sys.Fs.make_dir_all("${h.src}/further")?
+        std.sys.Fs.rename(h.file("two"), "${h.src}/further/three.jsonl")?
+        std.sys.Fs.rename(h.file("three"), "${h.src}/further/third.old")?
+        assert h.finds("foxgloveparrot")? && h.finds("foxglovegoose")?
+        assert h.finds("foxgloveduck")?
+        let c = Catalog.load(h.path)?
+        assert (for s in c.sources { if !s.dead && s.path == h.file("two") { break true } } else { false })
+    }? }
+}
+
+test "a disconnected Codex archive stops a deletion decision on the live disk" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let dirs = ["${h.src}/sessions", "${h.src}/archived_sessions"]
+        for d in dirs { std.sys.Fs.make_dir_all(d)? }
+        h.roots([("me", "codex", dirs[0].clone()), ("me", "codex", dirs[1].clone())])?
+        put("${dirs[0]}/lost.jsonl", "${codex_start("\"id\": \"$FIRST\"")}${typed("winterstork")}")?
+        h.run(["index"])?
+        std.sys.Fs.rename("${dirs[0]}/lost.jsonl", "${dirs[1]}/lost.jsonl")?
+        std.sys.Fs.rename(dirs[1], "${h.path}/unmounted")?
+        assert h.finds("winterstork")?
+    }? }
+}
+
+test "a missing worker does not take the main transcript or other workers with it" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("hazelrook", session: "bbbb0123"))?
+        put(h.file("a1"), from_sub("hazelraven", "bbbb0123", "ab1"))?
+        put(h.file("a2"), from_sub("hazelmagpie", "bbbb0123", "ab2"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("a1"))?
+        assert !h.finds("hazelraven")? && h.having("hazelraven")?.len() == 0
+        assert h.finds("hazelmagpie")? && h.finds("hazelrook")?
+    }? }
+}
+
+test "one surviving copy of a shared id prevents guessing" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file("old"), said("timberdove", session: "abc01011"))?
+        put(h.file("brandnew"), said("timbercrow", session: "abc01011"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("old"))?
+        assert h.finds("timberdove")? && h.finds("timbercrow")?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("timberdove")? && h.finds("timbercrow")?
+    }? }
+}
+
+test "a missing project stays out of sight in the deletion preview" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("snowbirdriver", session: "aaaa0111"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.run(["forget", "--deleted"])?.contains("aaaa0111")
+        h.run(["forget", "--deleted", "--yes"])?
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("snowbirdriver")?
+    }? }
+}
+
+test "a personal file with the name of either removal note stays untouched" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("cherrysparrow", session: "cdcd1001"))?
+        h.run(["index"])?
+        for name in [TRACKED, REMOVING] {
+            let file = "${h.path}/$name"
+            put(file, "something else")?
+            h.run(["index"])?
+            assert std.sys.Fs.read_text(file)? == "something else"
+            h.follow_deletions()?
+            let watch = h.ran(["index"])?
+            assert watch.err.contains(name) && std.sys.Fs.read_text(file)? == "something else"
+            std.sys.Fs.remove("${h.path}/$REMOVE_DELETED")?
+            std.sys.Fs.remove(file)?
+        }
+        assert h.finds("cherrysparrow")?
+    }? }
+}
+
+test "a symlink cannot enable removal or take the place of a removal note" {
+    if std.os.windows() { return }
+    provide { Real } { at_home { mut h =>
+        let file = "${h.path}/myfile"
+        put(file, "yes")?
+        put(h.file(), said("cherryheron", session: "cdcd1101"))?
+        h.run(["index"])?
+        let setting = "${h.path}/$REMOVE_DELETED"
+        link(file, setting)?
+        assert h.refused(["index"])?.contains(REMOVE_DELETED)
+        std.sys.Fs.remove(setting)?
+        h.follow_deletions()?
+        for name in [TRACKED, REMOVING] {
+            let path = "${h.path}/$name"
+            link(file, path)?
+            let watch = h.ran(["index"])?
+            assert watch.err.contains(name) && std.sys.Fs.lstat(path)?.kind is .Symlink
+            assert std.sys.Fs.read_text(file)? == "yes"
+            std.sys.Fs.remove(path)?
+        }
+        std.sys.Fs.remove(h.file())?
+        assert h.finds("cherryheron")?
+    }? }
+}
+
+test "Codex workers can be deleted or archived independently of a live parent" {
+    provide { Real } { at_home { mut h =>
+        let archive = "${above(h.src)}/archived_sessions"
+        std.sys.Fs.make_dir_all(archive)?
+        h.roots([("me", "codex", h.src.clone())])?
+        h.follow_deletions()?
+        put(h.file("rollout-$FIRST"), "${codex_start("\"id\": \"$FIRST\"")}${typed("silverpelican")}")?
+        for id in [SECOND, THIRD] {
+            let who = "\"id\": \"$id\", \"parent_thread_id\": \"$FIRST\", \"thread_source\": \"subagent\""
+            let word = if id == SECOND { "silverpuffin" } else { "silvergannet" }
+            put(h.file("rollout-$id"), "${codex_start(who)}${typed(word)}")?
+        }
+        h.run(["index"])?
+        // A copy with a different inode and a new date in its name. Only the worker id matches.
+        put("$archive/different-$THIRD.jsonl", std.sys.Fs.read_text(h.file("rollout-$THIRD"))?)?
+        for id in [SECOND, THIRD] { std.sys.Fs.remove(h.file("rollout-$id"))? }
+        h.run(["index"])?
+        assert h.having("silverpuffin")?.len() == 0 && !h.finds("silverpuffin")?
+        assert h.finds("silvergannet")? && h.finds("silverpelican")?
+    }? }
+}

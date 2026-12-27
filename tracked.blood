@@ -1,0 +1,127 @@
+/// Evidence that a transcript was present while removal was enabled. The cache is optional.
+/// Without a complete matching record a missing source is always kept.
+namespace marrow
+
+const REMOVE_DELETED: str = "remove-deleted"
+const TRACKED: str = "tracked-transcripts"
+const REMOVING: str = "removing-transcripts"
+
+/// A new or edited setting starts over, even when its contents are the same as before.
+fn deletion_setting(home: str) -> Option<u64> needs { std.sys.Fs } fails { marrow.Refused } {
+    let name = "$home/$REMOVE_DELETED"
+    let problem = Refused { why: "write just yes in $name to remove deleted transcripts, or remove that file to keep them" }
+    let kind = entry_kind(name) catch { _ => fail problem }
+    let .Some(k) = kind else { return .None }
+    if !(k is .File) { fail problem }
+    let file = std.sys.Fs.lstat(name) catch { _ => fail problem }
+    if file.len > 64 { fail problem }
+    let text = settings(name) catch { _ => fail problem }
+    if text.trim() != "yes" { fail problem }
+    let o = std.bytes.Bytes.new()
+    for n in [file.dev, file.inode, file.inode_hi, file.modified.ns.cast_unsigned(), file.changed.ns.cast_unsigned()] { o.push_u64_le(n) }
+    .Some(std.hash.wyhash(o, 0))
+}
+
+/// A mark belongs to one revision of one catalog slot. It cannot authorize a later import.
+fn version_of(s: Source) -> u64 {
+    let o = std.bytes.Bytes.new()
+    o.push_str(s.path)
+    o.push_byte(0)
+    o.push_str(s.session)
+    o.push_byte(0)
+    o.push_str(s.sub)
+    o.push_byte(0)
+    o.push_str(s.account)
+    o.push_byte(0)
+    o.push_str(s.agent.name())
+    for n in [s.print, s.size, s.mtime.cast_unsigned(), s.offset, s.said] { o.push_u64_le(n) }
+    std.hash.wyhash(o, 0)
+}
+
+struct Witness { mark: u64, root: std.sys.FileId, parent: std.sys.FileId, file: std.sys.FileId }
+
+/// One snapshot per setting and set of roots. No transcript paths or text are written here.
+struct Tracked { first: u64, old: Map<u64, Witness>, bytes: std.bytes.Bytes }
+
+const TRACKED_HEAD: u64 = 0x0164_656b_6361_7274
+const TRACKED_ROW: u64 = 88
+const REMOVING_HEAD: str = "marrow removing 1\n"
+
+@derive(Copy)
+enum Note { Absent, Ours, Other }
+
+/// Do not overwrite or unlink an unrelated file in an existing index folder.
+fn note_at(home: str, name: str) -> Note needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$home/$name"
+    let .Some(k) = entry_kind(path)? else { return .Absent }
+    if !(k is .File) { return .Other }
+    if name == REMOVING {
+        if std.sys.Fs.lstat(path)?.len != REMOVING_HEAD.len() { return .Other }
+        return if std.sys.Fs.read(path)? == std.bytes.of_str(REMOVING_HEAD) { .Ours } else { .Other }
+    }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let d = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, 0, 8, mut d)?
+    if n == 8 && std.bytes.load_u64_le(d, 0) == TRACKED_HEAD { .Ours } else { .Other }
+}
+
+fn Tracked.read(home: str, setting: u64, scope: u64) -> Tracked needs { std.sys.Fs } {
+    let o = std.bytes.Bytes.new()
+    o.push_u64_le(TRACKED_HEAD)
+    o.push_u64_le(setting)
+    o.push_u64_le(scope)
+    let t = Tracked { first: 0, old: Map.new(), bytes: o }
+    let d = std.sys.Fs.read("$home/$TRACKED") ?? []
+    if d.len() < 32 || (d.len() - 32) % TRACKED_ROW != 0 || !(std.bytes.cmp(d[0..24], t.bytes.view_of()) is .Equal) { return t }
+    let end = d.len() - 8
+    let check = std.hash.wyhash(d[0..end], 0)
+    if check != std.bytes.load_u64_le(d, end) { return t }
+    t.first = check
+    let i: u64 = 24
+    while i < end {
+        let slot = std.bytes.load_u64_le(d, i)
+        let mark = std.bytes.load_u64_le(d, i + 8)
+        t.old.insert(slot, Witness { mark, root: read_id(d, i + 16), parent: read_id(d, i + 40), file: read_id(d, i + 64) })
+        i += TRACKED_ROW
+    }
+    t
+}
+
+priv fn read_id(d: [u8], i: u64) -> std.sys.FileId {
+    std.sys.FileId { dev: std.bytes.load_u64_le(d, i), low: std.bytes.load_u64_le(d, i + 8), high: std.bytes.load_u64_le(d, i + 16) }
+}
+
+fn Tracked.keep(mut t: Tracked, slot: u64, w: Witness) {
+    t.bytes.push_u64_le(slot)
+    t.bytes.push_u64_le(w.mark)
+    for id in [w.root, w.parent, w.file] {
+        t.bytes.push_u64_le(id.dev)
+        t.bytes.push_u64_le(id.low)
+        t.bytes.push_u64_le(id.high)
+    }
+}
+
+fn Tracked.record(mut t: Tracked, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let check = std.hash.wyhash(t.bytes.view_of(), 0)
+    if t.first == check { return }
+    t.bytes.push_u64_le(check)
+    std.sys.Fs.write_durable("$home/$TRACKED", t.bytes.view_of(), .Stable)?
+}
+
+fn folder_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let s = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if !(s.kind is .Dir) { return .None }
+    s.file_id()
+}
+
+/// The folder listing may come from a cache. Check the real file when registering it.
+fn observe(s: Source, root: Root) -> Option<Witness> needs { std.sys.Fs } {
+    let .Some(a) = folder_id(root.path) else { return .None }
+    let .Some(b) = folder_id(above(s.path)) else { return .None }
+    let st = std.sys.Fs.lstat(s.path) catch { std.sys.IoError { .. } => return .None }
+    let .Some(file) = st.file_id() else { return .None }
+    if !(st.kind is .File) || st.len != s.size || st.modified.ns != s.mtime { return .None }
+    if s.origin is .Unknown && !(is_same(s) ?? false) { return .None }
+    .Some(Witness { mark: version_of(s), root: a, parent: b, file })
+}

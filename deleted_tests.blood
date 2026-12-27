@@ -1,0 +1,180 @@
+/// Real commands on small private indexes. Inspect stale segments as well as active text.
+namespace marrow
+
+fn Home.follow_deletions(h: Home) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("${h.path}/remove-deleted", "yes\n")?
+}
+
+test "deleting one file purges its text and headings including older versions, and a restore comes back" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let id = "acbd1010"
+        let old = said("marigoldbadger", session: id.clone())
+        put(h.file(id), old)?
+        put(h.file("other"), said("corianderpigeon", session: "bbb22222"))?
+        h.run(["index"])?
+        add(h.file(id), said("marigoldcoyote", session: id.clone()))?
+        h.run(["index"])?
+        put(h.file(id), said("marigoldcrane", session: id.clone()))?
+        h.run(["index"])?
+        assert h.finds("marigoldcrane")? && h.finds("corianderpigeon")?
+        std.sys.Fs.remove(h.file(id))?
+        assert !h.finds("marigoldcrane")?
+        for x in ["marigold", "acbd1010"] { assert h.having(x)?.len() == 0 }
+        assert h.finds("corianderpigeon")? && forgotten_in(h.path)?.len() == 0
+        put(h.file(id), said("marigoldowl", session: id.clone()))?
+        assert h.finds("marigoldowl")? && !h.finds("marigoldcrane")?
+    }? }
+}
+
+test "the first run after opting in keeps older losses and only new deletions are automatic" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("before"), said("lilacpelican", session: "10001111"))?
+        put(h.file("after"), said("lilacfinch", session: "10002222"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("before"))?
+        assert h.finds("lilacpelican")?
+        h.follow_deletions()?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("after"))?
+        h.run(["stats"])?
+        assert h.having("lilacfinch")?.len() == 0
+        assert h.finds("lilacpelican")? && !h.finds("lilacfinch")?
+    }? }
+}
+
+test "disabling the setting forgets the old baseline" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file("before"), said("lilacpelican", session: "10001111"))?
+        put(h.file("after"), said("lilacfinch", session: "10002222"))?
+        h.run(["index"])?
+        std.sys.Fs.remove("${h.path}/remove-deleted")?
+        std.sys.Fs.remove(h.file("before"))?
+        assert h.finds("lilacpelican")?
+        h.follow_deletions()?
+        h.run(["index", "--fresh"])?
+        std.sys.Fs.remove(h.file("after"))?
+        assert h.finds("lilacpelican")? && !h.finds("lilacfinch")?
+    }? }
+}
+
+test "forget deleted previews the old text count and never blacklists a restored session" {
+    provide { Real } { at_home { mut h =>
+        let msg = said("cinnamoneagle", session: "1abc0012")
+        put(h.file(), "${msg}${msg}")?
+        put(h.file("b"), said("chestnutsparrow", session: "3efe0012"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        let shown = h.run(["forget", "--deleted"])?
+        assert shown.contains("1abc0012") && shown.contains("2 texts") && shown.contains("only copy")
+        assert shown.contains("forget --deleted --yes") && !shown.contains("3efe0012")
+        assert h.finds("cinnamoneagle")?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert !h.finds("cinnamoneagle")? && h.having("cinnamoneagle")?.len() == 0
+        assert h.finds("chestnutsparrow")? && forgotten_in(h.path)?.len() == 0
+        put(h.file(), msg)?
+        assert h.finds("cinnamoneagle")?
+    }? }
+}
+
+test "imported text is protected both with and without a live baseline" {
+    provide { Real } { at_home { mut h =>
+        h.move_in()?
+        put(h.file("local"), said("pondtern", session: "aaaa1100"))?
+        let copy = h.archive("backup", said("seabird", session: "ffff1100"))?
+        h.run(["import", copy.clone()])?
+        h.follow_deletions()?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("local"))?
+        assert !h.finds("pondtern")? && h.finds("seabird")?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("seabird")?
+        put(h.file("cameback"), said("riverowl", session: "dddd1100"))?
+        date(h.file("cameback"), 1000)?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("cameback"))?
+        h.run(["import", h.archive("cameback", said("riversparrow", session: "dddd1100"), at: 2000)?])?
+        assert h.finds("riversparrow")?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("riversparrow")? && h.finds("seabird")?
+    }? }
+}
+
+test "a missing or replaced parent is not evidence of deletion" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let dir = "${h.src}/a-room"
+        std.sys.Fs.make_dir_all(dir)?
+        put("$dir/main.jsonl", said("marblewren", session: "ccc12345"))?
+        put(h.file("near"), said("sandstonewren", session: "ddd12345"))?
+        h.run(["index"])?
+        let away = "${h.path}/elsewhere"
+        std.sys.Fs.rename(dir, away)?
+        assert h.finds("marblewren")?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.remove(h.file("near"))?
+        assert h.finds("marblewren")? && !h.finds("sandstonewren")?
+    }? }
+}
+
+test "a change of roots invalidates evidence of deletion" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("paprikaheron", session: "eee12345"))?
+        put(h.file("second"), said("paprikagrouse", session: "aaa12345"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        h.roots([("me", "claude", h.src.clone())])?
+        assert h.finds("paprikaheron")?
+        std.sys.Fs.remove(h.file("second"))?
+        assert !h.finds("paprikagrouse")? && h.finds("paprikaheron")?
+    }? }
+}
+
+test "the sibling Codex archive protects even a custom sessions root" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        let live = "${h.src}/sessions"
+        let archive = "${h.src}/archived_sessions"
+        std.sys.Fs.make_dir_all(live)?
+        std.sys.Fs.make_dir_all(archive)?
+        h.roots([("me", "codex", live.clone())])?
+        put("$live/one.jsonl", "${codex_start("\"id\": \"$FIRST\"")}${typed("cinnamonrobin")}")?
+        put("$live/two.jsonl", "${codex_start("\"id\": \"$SECOND\"")}${typed("cinnamonquail")}")?
+        h.run(["index"])?
+        std.sys.Fs.rename("$live/one.jsonl", "$archive/one.jsonl")?
+        std.sys.Fs.remove("$live/two.jsonl")?
+        assert h.finds("cinnamonrobin")? && !h.finds("cinnamonquail")?
+        h.run(["forget", "--deleted", "--yes"])?
+        assert h.finds("cinnamonrobin")?
+    }? }
+}
+
+test "a compressed Pi transcript is removed when both file names go" {
+    provide { Real } { at_home { mut h =>
+        let path = h.pi()?
+        h.follow_deletions()?
+        put(path, "${pi_start()}${pi_said("one", "", "lemonstork")}")?
+        assert h.finds("lemonstork")?
+        pack(path)?
+        h.run(["index"])?
+        assert h.finds("lemonstork")?
+        std.sys.Fs.remove("$path.zst")?
+        h.run(["index", "--fresh"])?
+        assert h.having("lemonstork")?.len() == 0
+    }? }
+}
+
+test "a malformed removal setting names the file and never grants permission" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("rivergoose", session: "ccaa0101"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        for value in ["", "trueish", "yes\nno", "yes, all"] {
+            put("${h.path}/remove-deleted", value)?
+            assert h.refused(["index"])?.contains("remove-deleted")
+            assert h.having("rivergoose")?.len() > 0
+        }
+    }? }
+}

@@ -221,6 +221,7 @@ Look after it
   marrow stats            what is stored
   marrow files            every transcript as a line of JSON, for scripts
   marrow forget ID...     take a session out of the index for good. Without --yes it only shows what would go
+  marrow forget --deleted show missing transcripts and their text counts. Add --yes to take them out
   marrow --version
 
 Each search first reads what is new. `marrow help COMMAND` says more about one.
@@ -255,7 +256,7 @@ priv fn still_holds(dir: str) -> str { "$dir can still hold the text. This versi
 
 /// Reads new transcripts. When another run is already doing so, a quick refresh leaves it at that and
 /// the others wait.
-priv fn update(home: str, effort: Effort, copies: Copies) -> Option<(Added, Catalog)>
+priv fn update(home: str, effort: Effort, copies: Copies, removal: Removal = Removal {}) -> Option<(Added, Catalog)>
     needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
     make_home(home)?
     let lock = std.sys.Fs.open("$home/lock", .ReadWriteCreate)?
@@ -275,6 +276,7 @@ priv fn update(home: str, effort: Effort, copies: Copies) -> Option<(Added, Cata
             return .None
         }
     }
+    let setting = deletion_setting(home)?
     // Another version may have made its own index while this one waited.
     if kind_at(home)? is .Foreign {
         let f = foreign_index(home, home)?
@@ -295,12 +297,33 @@ priv fn update(home: str, effort: Effort, copies: Copies) -> Option<(Added, Cata
         }
     }
     upgrade(home)?
-    let r = refresh(home, load_roots(home)?, names_given(home)?, seconds_now(), effort, copies)?
+    let removing = note_at(home, REMOVING)?
+    if removing is .Ours && std.sys.Fs.exists("$home/catalog")? {
+        let active = Catalog.load(home)?
+        if active.next > 0 { finish_removing(active, home)? }
+    }
+    let check = !copies.is_some() && (removal.manual || setting is .Some(_))
+    let tracked = note_at(home, TRACKED)?
+    if setting is .None && tracked is .Ours { let _ = remove_ours("$home/$TRACKED")? }
+    if check && (removing is .Other || tracked is .Other) {
+        let file = if removing is .Other { REMOVING } else { TRACKED }
+        let why = "cannot recognize $home/$file. Kept the file and skipped removal of deleted transcripts"
+        if removal.manual { fail Refused { why } }
+        warn(why)
+        check = false
+    }
+    let roots = load_roots(home)?
+    let named = names_given(home)?
+    let r = refresh(home, roots, named, seconds_now(), effort, copies, STEP_MIN, check)?
     if is_forgetting(home)? {
         let c = r.1.clone()
         let remains = finish_forgetting(mut c, home)?
         for d in remains.folders { warn(still_holds(d)) }
         r = (r.0.clone(), c)
+    }
+    if check {
+        remove_deleted(home, mut r.1, roots, named, r.0, setting, removal)?
+        r.0.observed.clear()
     }
     let shut = r.0.closed.clone()
     if shut.len() > 0 {
@@ -1672,7 +1695,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
     say(out.to_str() ?? "")?
 }
 
-priv fn counted(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+fn counted(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
 
 /// Prints one line of the transcript itself. `have` is the catalog after a look at what changed, so a
 /// transcript that was replaced by another is not taken for the one that was indexed.
@@ -1699,7 +1722,7 @@ priv fn raw(home: str, move have: Option<Catalog>, r: Raw)
 @derive(cli.Command, Copy)
 @cli.Command(name: "marrow index")
 pub struct Index {
-    @cli.Command(help: "Read every transcript again. Text whose transcript is gone is kept, unless a newer version made the index") fresh: bool,
+    @cli.Command(help: "Read every transcript again. Missing transcripts are kept by default unless a newer version made the index") fresh: bool,
 }
 
 /// `marrow import DIR`: read copies of transcripts, such as an unpacked backup.
@@ -1715,6 +1738,8 @@ pub struct Import {
 pub struct Forget {
     @cli.Command(positional: true, value_name: "ID", help: "The ids of the sessions") what: Vec<str>,
     @cli.Command(help: "The sessions hidden by the exclude file whose project is known") excluded: bool,
+    @cli.Command(help: "Remove the indexed text of missing transcripts. A restored file can come back") deleted: bool,
+    @cli.Command(help: "With --deleted, include missing files of unknown origin. These can be old backup imports") include_older: bool,
     @cli.Command(help: "Do it") yes: bool,
 }
 
@@ -1999,11 +2024,21 @@ priv fn answer(typed: Vec<str>)
     }
     if args[0] == "raw" { let r = cli.parse<marrow.Raw>(rest)?; raw(home, current(home)?, r)?; return }
     if args[0] == "list" { let l = cli.parse<marrow.Listing>(no_words("list", rest)?)?; list(home, visible(home, current(home)? ?? Catalog.load(home)?)?, l)?; return }
-    if args[0] == "forget" { let f = cli.parse<marrow.Forget>(rest)?; forget(home, current(home)?, f)?; return }
+    if args[0] == "forget" {
+        let f = cli.parse<marrow.Forget>(rest)?
+        if f.deleted {
+            if f.excluded || f.what.len() > 0 { fail Refused { why: "use marrow forget --deleted without ids or --excluded" } }
+            let _ = update(home, .Full, Copies {}, Removal { manual: true, yes: f.yes, older: f.include_older })?
+        } else {
+            if f.include_older { fail Refused { why: "use --include-older only with marrow forget --deleted" } }
+            forget(home, current(home)?, f)?
+        }
+        return
+    }
     if args[0] == "again" { let a = cli.parse<marrow.Again>(rest)?; again(home, current(home)?, a)?; return }
     if args[0] == "stats" {
         let _ = cli.parse<marrow.Stats>(no_words("stats", rest)?)?
-        if kind_at(home)? is .Older { let _ = current(home)? }
+        if kind_at(home)? is .Older || deletion_setting(home)? is .Some(_) || note_at(home, REMOVING)? is .Ours { let _ = current(home)? }
         stats(home)?
         return
     }

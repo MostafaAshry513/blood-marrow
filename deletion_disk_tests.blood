@@ -1,0 +1,165 @@
+/// Stop a removal at the points where it touches the disk and check the surviving index.
+namespace marrow
+
+layer RestoreOnCheck(home: str, file: str): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        if path == file && std.sys.Fs.exists("$home/$REMOVING")? && !std.sys.Fs.exists(file)? {
+            put(file, said("returnedgoose", session: "a0a01111"))?
+        }
+        std.sys.Fs.stat(path)?
+    }
+    ..
+}
+
+test "the file returns between selecting it and publishing the purge" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("oldmagpie", session: "a0a01111"))?
+        put(h.file("nearby"), said("neighbourbird", session: "b0b01111"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        let r = provide { RestoreOnCheck(h.path.clone(), h.file()) } { h.ran(["index"])? }
+        assert r.err.contains("could not confirm") && std.sys.Fs.exists(h.file())?
+        assert h.having("oldmagpie")?.len() > 0 && h.having("neighbourbird")?.len() > 0
+        assert !std.sys.Fs.exists("${h.path}/$REMOVING")?
+        assert h.finds("returnedgoose")? && h.finds("neighbourbird")?
+    }? }
+}
+
+test "a denied stat cannot count as deletion even if the folder can be listed" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("watchthefalcon", session: "eee21111"))?
+        put(h.file("two"), said("watchtheoriole", session: "ccc21111"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("two"))?
+        provide { Unreadable("", h.file()) } { let _ = h.ran(["index"])? }
+        assert h.having("watchthefalcon")?.len() > 0 && h.having("watchtheoriole")?.len() > 0
+        assert h.finds("watchthefalcon")? && !h.finds("watchtheoriole")?
+    }? }
+}
+
+test "a temporary segment open error leaves the surviving transcript and its neighbour untouched" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file("yes"), said("wingsparrow", session: "eee21111"))?
+        put(h.file("no"), said("wingthrush", session: "ccc21111"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("yes"))?
+        let tried = provide { Shut("/segments/") } { h.ran(["index"])? }
+        assert tried.code != 0 || tried.err.len() > 0
+        assert h.having("wingthrush")?.len() > 0 && h.having("wingsparrow")?.len() > 0
+        h.run(["index"])?
+        assert h.having("wingsparrow")?.len() == 0 && h.finds("wingthrush")?
+    }? }
+}
+
+/// An error removing a segment can come after the new catalog has already been published.
+layer InUse: std.sys.Fs needs { std.sys.Fs } {
+    fn remove(path: str) fails { std.sys.IoError } {
+        if path.contains("/segments/") { fail std.sys.io_of(std.os.EACCES, path) }
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+test "a leftover segment is removed on a later run even after disabling the setting" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file("yes"), said("latenighthawk", session: "afbc0123"))?
+        put(h.file("no"), said("earlymorningbird", session: "ffcc0222"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file("yes"))?
+        let tried = provide { InUse } { h.ran(["index"])? }
+        assert tried.code != 0 || tried.err.len() > 0
+        assert std.sys.Fs.exists("${h.path}/$REMOVING")? && h.having("latenighthawk")?.len() > 0
+        std.sys.Fs.remove("${h.path}/$REMOVE_DELETED")?
+        h.run(["index"])?
+        assert !std.sys.Fs.exists("${h.path}/$REMOVING")? && h.having("latenighthawk")?.len() == 0
+        assert h.finds("earlymorningbird")?
+    }? }
+}
+
+fn Home.armed(h: Home) needs { Outside, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("${h.path}/segments")?
+    std.sys.Fs.make_dir_all(h.src)?
+    std.sys.Fs.write("${h.path}/roots", std.bytes.of_str("me\tclaude\t/m/src\n"))?
+    put(h.file("old"), said("longvanished", session: "cc003322"))?
+    h.run(["index"])?
+    std.sys.Fs.remove(h.file("old"))?
+    h.follow_deletions()?
+    put(h.file("live"), said("keepthefalcon", session: "aa001100"))?
+    put(h.file("remove"), said("deletetherook", session: "bb001100"))?
+    // settle writes the files afresh. Record identities only after that.
+    settle("/m")?
+    h.run(["index"])?
+    flush_index(h.path)?
+    std.sys.Fs.remove(h.file("remove"))?
+    flush_names(h.src)?
+}
+
+test "a failed directory flush leaves the old segments available until a durable retry" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bulk, Simulated, std.sim.SimDisk, std.sys.SimFs } {
+        let h = sim_home()
+        h.armed()?
+        strict_disk()
+        let r = provide { NoFlush("/m/home/segments", "${h.path}/$REMOVING") } { h.ran(["index"])? }
+        std.test.assert_msg(r.code != 0 && std.sys.Fs.exists("${h.path}/$REMOVING")?, "code ${r.code} ${r.err} ${r.out}")
+        assert h.having("deletetherook")?.len() > 0 && h.having("longvanished")?.len() > 0
+        h.run(["index"])?
+        std.sim.Disk.crash(1)
+        assert h.finds("longvanished")? && h.finds("keepthefalcon")? && !h.finds("deletetherook")?
+        assert h.having("deletetherook")?.len() == 0
+    }
+}
+
+test "power loss during removal preserves every unrelated text including older losses" {
+    if std.os.windows() { return }
+    provide { std.os.Libc, Bulk } {
+        for stop in 1..31 {
+            for seed in 1..5 {
+                provide { Simulated, std.sim.SimDisk, std.sys.SimFs } {
+                    let h = sim_home()
+                    h.armed()?
+                    strict_disk(stop)
+                    let _ = h.ran(["index"])?
+                    strict_disk()
+                    std.sim.Disk.crash(seed)
+                    let first = h.ran(["index"])?
+                    std.test.assert_msg(first.code == 0, "retry at $stop seed $seed failed: ${first.err}")
+                    assert h.finds("longvanished")? && h.finds("keepthefalcon")?
+                    std.test.assert_msg(!h.finds("deletetherook")? && h.having("deletetherook")?.len() == 0, "stop $stop seed $seed left an obsolete segment")
+                }
+            }
+        }
+    }
+}
+
+/// The segment could be checked on refresh, but reopening it to remove texts fails.
+layer ShutDuringPurge(home: str): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if path.contains("/segments/") && std.sys.Fs.exists("$home/$REMOVING")? {
+            fail std.sys.io_of(std.os.EMFILE, path)
+        }
+        std.sys.Fs.open(path, how)?
+    }
+    ..
+}
+
+test "running out of file handles during removal does not report damage" {
+    provide { Real } { at_home { mut h =>
+        h.follow_deletions()?
+        put(h.file(), said("lindenhawk", session: "ddde1001"))?
+        put(h.file("keep"), said("lindenswallow", session: "ddde1002"))?
+        h.run(["index"])?
+        std.sys.Fs.remove(h.file())?
+        let r = provide { ShutDuringPurge(h.path.clone()) } { h.ran(["index"])? }
+        assert r.code != 0 && !r.err.contains("damaged") && !r.err.contains("--fresh")
+        assert std.sys.Fs.exists("${h.path}/$REMOVING")?
+        assert h.having("lindenhawk")?.len() > 0 && h.having("lindenswallow")?.len() > 0
+        h.run(["index"])?
+        assert h.having("lindenhawk")?.len() == 0 && h.finds("lindenswallow")?
+        assert !std.sys.Fs.exists("${h.path}/$REMOVING")?
+    }? }
+}

@@ -9,6 +9,10 @@ pub fn Agent.name(a: Agent) -> str { match a { .Claude => "claude", .Codex => "c
 
 pub fn Agent.of(name: str) -> Agent { if name == "codex" { .Codex } else if name == "agy" { .Agy } else if name == "pi" { .Pi } else { .Claude } }
 
+/// Where the indexed text came from. Imports are stored under the original path.
+@derive(Copy)
+pub enum Origin { Unknown, Live, Backup }
+
 /// One transcript file and what is known about its session. It stays after the file itself is gone.
 pub struct Source {
     path: str
@@ -45,6 +49,7 @@ pub struct Source {
     waiting: str = ""
     /// Could not be read to the end; tried again when it changes, or by `marrow index`.
     fault: bool = false
+    origin: Origin = .Unknown
     /// Goes on with a session that another transcript began, as `tell_apart` found. Not stored.
     part: bool = false
     /// Its file is called like another session. Not stored.
@@ -70,6 +75,8 @@ pub struct Added { files: u64 = 0, lines: u64 = 0, bad: u64 = 0, docs: u64 = 0, 
     seen: u64 = 0
     /// Imported copies that hold less than the index has of the same transcript.
     shorter: u64 = 0
+    /// Only for the optional deletion check. Includes unchanged transcripts from the folder cache.
+    observed: Vec<Seen> = []
 }
 
 /// Texts in one stretch of work before the next begins, when no new request arrives first.
@@ -375,6 +382,7 @@ pub fn Catalog.load(home: str) -> Catalog needs { std.sys.Fs, std.tasks.Tasks } 
         for p in some.parts { c.parts.push(p.clone()) }
         for s in move some.sources { c.sources.push(move s) }
     }
+    origins(mut c, d, cuts[0])
     if ids.len() > 0 {
         let gone = those_of(c, ids)
         for i in 0..gone.len() { if gone[i] { c.sources[i].dead = true } }
@@ -420,6 +428,32 @@ priv fn parse_catalog_line(line: str, mut c: Catalog) {
     }
 }
 
+/// Earlier catalogs did not distinguish live files from backup imports. Keep that uncertainty
+/// explicit. A shorter or damaged origin list grants no permission to remove anything.
+/// Older readers already ignore extra fields on the next line.
+priv fn origins(mut c: Catalog, d: [u8], from: u64) {
+    if from >= d.len() { return }
+    let end = std.bytes.find_byte(d, from, d.len(), '\n')
+    let line = std.bytes.to_str(d[from..end]) ?? ""
+    let f = std.text.split_views(line, "\t")
+    if f.len() < 5 || f[0] != "next" || f[3].len() != c.sources.len() { return }
+    let row = f[3].to_owned()
+    let code = std.bytes.of_str(row)
+    let check: Option<u64> = try std.num.parse_u64(f[4])
+    if check is .None || std.hash.wyhash(code, 0) != (check ?? 0) { return }
+    for i in 0..code.len() {
+        c.sources[i].origin = match code[i] { 'l' => .Live, 'b' => .Backup, _ => .Unknown }
+    }
+}
+
+priv fn put_origins(c: Catalog, mut o: std.bytes.Bytes) {
+    o.push_byte('\t')
+    let start = o.len()
+    for s in c.sources { o.push_byte(match s.origin { .Live => 'l', .Backup => 'b', .Unknown => '?' }) }
+    let check = std.hash.wyhash(o.view_range(start, o.len()), 0)
+    o.push_str("\t$check\n")
+}
+
 /// Reads the text of a catalog, whose first line is its format.
 pub fn catalog_in(text: str) -> Catalog {
     let c = Catalog { parts: [], sources: [] }
@@ -432,6 +466,7 @@ pub fn catalog_in(text: str) -> Catalog {
         parse_catalog_line(text[pos..end], mut c)
         pos = if nl < n { nl + 1 } else { n }
     }
+    if nl0 < n { origins(mut c, std.bytes.of_str(text), nl0 + 1) }
     c
 }
 
@@ -470,7 +505,8 @@ pub fn Catalog.save(mut c: Catalog, home: str, format: str = FORMAT) needs { std
     let size: u64 = 65_536
     for r in rows { size += r.len() }
     let o = std.bytes.Bytes.with_capacity(size)
-    o.push_str("$format\nnext\t${c.next}\t${c.checked}\n")
+    o.push_str("$format\nnext\t${c.next}\t${c.checked}")
+    put_origins(c, mut o)
     for p in c.parts { o.push_str("part\t${p.name}\t${p.count}\t${p.text}\t${p.size}\n") }
     for r in rows { o.push_bytes(r) }
     write_ordered("$home/catalog", o)?
@@ -686,6 +722,8 @@ priv fn read_share(s: Share, home: str, how: Reading) -> Done needs { std.sys.Fs
     for k in 0..d.at.len() {
         let src = d.sources[k].clone()
         src.fault = false
+        if how.copies.is_some() { src.origin = .Backup }
+        else if !(src.origin is .Backup) { src.origin = .Live }
         try { read_source(mut src, d.at[k], mut w, mut d.parts, home, s.tag, how, mut d.sum)? } catch {
             Rewritten {} => { d.rewritten.push(d.at[k]) },
             Forgotten {} => {
@@ -943,7 +981,7 @@ pub fn unswept(c: Catalog, home: str) -> Vec<str> needs { std.sys.Fs } fails { s
 }
 
 /// The files beside the segments that are written under another name first.
-const WRITTEN: [str; 5] = ["catalog", FOLDERS, FORGOTTEN, FORGETTING, BARREN]
+const WRITTEN: [str; 7] = ["catalog", FOLDERS, FORGOTTEN, FORGETTING, BARREN, TRACKED, REMOVING]
 
 /// Whether `name` is that of a file of the index which was not finished, such as
 /// `.catalog.blood-tmp-7-8`. Another program's unfinished file can lie in the same folder.
@@ -1269,7 +1307,7 @@ pub enum Effort { Quick, Full, Fresh }
 /// Brings the index up to date with every root.
 /// The new catalog is the only thing that makes new segments count, so an interrupted run leaves the
 /// previous state in force.
-pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort: Effort, copies: Copies, least: u64 = STEP_MIN) -> (Added, Catalog)
+pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort: Effort, copies: Copies, least: u64 = STEP_MIN, watch: bool = false) -> (Added, Catalog)
     needs { std.sys.Fs, std.sys.Stdio, Bulk, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged } {
     std.sys.Fs.make_dir_all("$home/$SEGMENTS")?
     let roots = clean_roots(given_roots)
@@ -1277,6 +1315,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
     let places: Vec<Root> = [Root { path: copies.place(r.path), ..r.clone() } for r in roots]
     let (c, found) = all { Catalog.load(home)?, look(home, places, named.forgotten, now.to_i64() * 1_000_000_000, !(effort is .Quick) || copies.is_some(), named.exclude) }
     let sum = Added { closed: found.walked.closed.clone(), seen: found.count() }
+    if watch && !copies.is_some() { sum.observed = found.seen(.None) }
     let whole = effort is .Fresh
     if drop_damaged(mut c, home, !(effort is .Quick) && !copies.is_some())? {
         mark_lost(mut c, home)?
@@ -1386,7 +1425,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
         for i in rewritten {
             let s = c.sources[i].clone()
             redo.push((c.sources.len(), s.size))
-            c.sources.push(Source { path: s.path, agent: s.agent, account: s.account, size: s.size, mtime: s.mtime })
+            c.sources.push(Source { path: s.path, agent: s.agent, account: s.account, size: s.size, mtime: s.mtime, origin: s.origin })
         }
         let first = redo[0].0
         let _ = read_all(mut c, move redo, home, how, mut sum)?

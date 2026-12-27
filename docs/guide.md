@@ -63,12 +63,22 @@ It does not copy whole transcripts:
 | Thinking, images, and text that the agent's software added by itself | no |
 | Searches of past sessions | only the words searched for, which only `marrow again` and `marrow show` print |
 
-The text stays in the index when the transcript is deleted later. Claude Code deletes transcripts after 30 days unless you change that, so Marrow may hold the only copy. If something should not be there, such as a password you pasted, `marrow forget ID` shows what it would take out, and `marrow forget ID --yes` takes that whole session out of the index and keeps it out. The transcript and any backups of `~/.marrow` still hold it, so change the password too.
+By default Marrow keeps the text when a transcript is deleted. Claude Code deletes transcripts after 30 days unless you change that, so the index may hold the only copy.
+
+To remove a whole session for good, first run `marrow forget ID` to see what would go. Then `marrow forget ID --yes` takes it out of the index and keeps it out. If you pasted a password, change it too. The transcript and any backups can still hold it.
+
+### Remove deleted transcripts
+
+Put just `yes` in `~/.marrow/remove-deleted` and run `marrow index`. Marrow remembers which files are present. The next time it updates the index after one disappears, it removes that file's text from the index on disk. **Marrow can't tell a deletion by Claude Code from one by you.** Both count. Remove the setting file to stop. If you restore a transcript, Marrow can read it again.
+
+For transcripts already missing, run `marrow forget --deleted`. It lists the sessions, files and text counts. Older versions did not mark imports. To see those missing files too, run `marrow forget --deleted --include-older`. Some may be the only copies from a backup. Check the list before adding `--yes` to the same command.
+
+Marrow keeps known imports. It checks for moves, including to the Codex archive. If the containing folder disappears or Marrow can't read it, the text stays. Changing the roots starts tracking afresh. Check `marrow forget --deleted` for anything you still want to remove. Copies of the index in backups or set aside by an older version are separate.
 
 ## Privacy
 
 - Marrow makes no network connections, and its index stays on your computer. What a search prints goes to the agent that ran it, and so to the company whose model that agent uses, like everything else your agent reads.
-- The index is in `~/.marrow`. Only your user account can read it (on Windows, administrators can too), and it is not encrypted. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `exclude`, `ignore` and `programs` belong in that folder then, too.
+- The index is in `~/.marrow`. Only your user account can read it (on Windows, administrators can too), and it is not encrypted. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `exclude`, `remove-deleted`, `ignore` and `programs` belong in that folder then, too.
 - Marrow replaces likely passwords and keys with `[secret]` before it stores text. It checks common settings, commands, password files, login forms, cookies, authorization headers and signed links. When upgrading an old index, it also checks text whose transcript is gone. It can miss a secret or hide an ordinary word. Treat the index as you treat the transcripts. `marrow raw` prints the original line with nothing masked. [SECURITY.md](../SECURITY.md) says more.
 - To remove everything it stored, delete `~/.marrow`. The list of sessions you had it forget goes too, so if Marrow runs again, it reads those again.
 
@@ -80,7 +90,7 @@ The text stays in the index when the transcript is deleted later. Claude Code de
 
 **It drops most tool output.** Most of a transcript is tool output, repeated context and wrapping. Marrow drops nearly all of that while reading, masks what looks like a password or key, and packs the rest. The table under [What it keeps](#what-it-keeps) says exactly what stays.
 
-**It reads what is new before each search.** There is no server and no schedule. Before a search or a list, Marrow looks for transcripts that are new or have grown, and reads only the new part. It also compares a few kilobytes of the part it had read, to notice when a transcript was rewritten. If it can't write to its folder, or another Marrow is already reading, it searches what it has. `marrow stats` shows what is stored, without looking for anything new. New text goes into a new file, and a small catalog says which files count, so a run that is cut off keeps what it had finished, and the next one goes on from there.
+**It reads what is new before each search.** There is no server and no schedule. Before a search or a list, Marrow looks for transcripts that are new or have grown, and reads only the new part. It also compares a few kilobytes of the part it had read, to notice when a transcript was rewritten. If it can't write to its folder, or another Marrow is already reading, it searches what it has. `marrow stats` normally just shows what is stored. It updates the index too if removal is on or an upgrade or cleanup is due. New text goes into a new file, and a small catalog says which files count, so a run that is cut off keeps what it had finished, and the next one goes on from there.
 
 **It searches by word.** There is no model to download, and a search takes a fraction of a second. If you call a thing by a name that nobody used at the time, Marrow won't guess it. Agents get round that by trying other names.
 

@@ -1,0 +1,291 @@
+/// Only a live file observed under the same settings can disappear automatically.
+/// A missing entry in the folder cache is a reason to check the disk, never to erase text.
+namespace marrow
+
+@derive(Copy)
+struct Removal { manual: bool = false, yes: bool = false, older: bool = false }
+
+struct Missing {
+    slot: u64, root: u64, owner: std.sys.FileId, parent: std.sys.FileId,
+    file: Option<std.sys.FileId> = .None
+}
+
+struct Candidates { files: Vec<Missing> = [], unknown: u64 = 0, backups: u64 = 0, skipped: u64 = 0 }
+
+/// A nested root, changed account or folder no longer covered by the settings is ambiguous.
+priv fn owner_of(s: Source, roots: Vec<Root>) -> Option<u64> {
+    let owner: Option<u64> = .None
+    for i in 0..roots.len() {
+        let dir = roots[i].path.clone()
+        if !s.path.starts_with(dir) || s.path.len() <= dir.len() || (!dir.ends_with("/") && s.path.byte(dir.len()) != '/') { continue }
+        if owner is .Some(_) || roots[i].agent != s.agent || roots[i].account != s.account { return .None }
+        owner = .Some(i)
+    }
+    owner
+}
+
+/// Associate a previously seen file with its slot and its folder identities. Manual previews
+/// can include earlier losses, but never a known import. No automatic action relies on a guess
+/// about the origin of an absent file.
+priv fn missing_files(c: Catalog, roots: Vec<Root>, observed: Vec<Seen>, included: Vec<Project>, action: Removal, mut t: Tracked) -> Candidates
+    needs { std.sys.Fs } {
+    let found: Set<str> = Set.new()
+    for f in observed { let _ = found.insert(f.path.clone()) }
+    let out = Candidates {}
+    for i in 0..c.sources.len() {
+        if c.sources[i].dead || c.sources[i].path.len() == 0 || c.sources[i].fault || c.sources[i].said == 0 { continue }
+        if included.len() > 0 && included[i] != .Included { continue }
+        let old = t.old.lookup(i)
+        if !action.manual && old is .None && !found.contains(c.sources[i].path) { continue }
+        let s = c.sources[i].clone()
+        let here = found.contains(s.path)
+        if s.origin is .Backup {
+            if !here { out.backups += 1 }
+            continue
+        }
+        if old is .Some(w) && w.mark != version_of(s) { old = .None }
+        if here {
+            if action.manual { continue }
+            if old is .Some(w) { t.keep(i, w); continue }
+            if owner_of(s, roots) is .Some(r) && observe(s, roots[r]) is .Some(w) { t.keep(i, w) }
+            continue
+        }
+        if !action.manual && old is .None { continue }
+        let .Some(r) = owner_of(s, roots) else { out.skipped += 1; continue }
+        if old is .Some(w) {
+            out.files.push(Missing { slot: i, root: r, owner: w.root, parent: w.parent, file: .Some(w.file) })
+        } else {
+            if s.origin is .Unknown && !action.older { out.unknown += 1; continue }
+            let .Some(owner) = folder_id(roots[r].path) else { out.skipped += 1; continue }
+            let .Some(parent) = folder_id(above(s.path)) else { out.skipped += 1; continue }
+            out.files.push(Missing { slot: i, root: r, owner, parent })
+        }
+    }
+    out
+}
+
+/// Check both Codex locations even if just one was listed in roots. They may sit
+/// beside a root or above a particular year chosen as a root.
+priv fn checked_roots(roots: Vec<Root>) -> Vec<Root> needs { std.sys.Fs } {
+    let all = roots.clone()
+    for r in roots {
+        if !(r.agent is .Codex) { continue }
+        let dir = r.path.clone()
+        while dir.len() > 0 {
+            if dir.ends_with("/sessions") || dir.ends_with("/archived_sessions") { break }
+            dir = above(dir)
+        }
+        let base = above(if dir.len() == 0 { r.path.clone() } else { dir.clone() })
+        if base.len() == 0 { continue }
+        let more = if dir.ends_with("/archived_sessions") { "sessions" } else { "archived_sessions" }
+        all.push(Root { path: "$base/$more", ..r.clone() })
+    }
+    clean_roots(all)
+}
+
+priv fn file_mark(id: std.sys.FileId) -> str { "${id.dev}/${id.high}/${id.low}" }
+
+priv fn session_mark(s: Source) -> str { "${s.agent.name()}\n${whole_id(s)}\n${s.sub}" }
+
+/// Do not infer deletion in one root after another disappears. In particular, an
+/// unavailable archive may be the new location of a missing Codex session.
+priv fn removal_scope(roots: Vec<Root>, named: Named) -> Option<u64> needs { std.sys.Fs } {
+    let o = std.bytes.Bytes.new()
+    for r in checked_roots(roots) {
+        let kind = entry_kind(r.path) catch { std.sys.IoError { .. } => return .None }
+        if kind is .None { o.push_byte(0); continue }
+        let .Some(id) = folder_id(r.path) else { return .None }
+        o.push_byte(1)
+        for n in [id.dev, id.low, id.high] { o.push_u64_le(n) }
+    }
+    .Some(std.hash.wyhash(o, asked_of(roots, [], named.exclude)))
+}
+
+/// A second listing, independent of the folder cache. Check for moves by file identity,
+/// filename in either Codex folder and session id. A failed read cancels the decision.
+struct Present {
+    dirs: Set<str>, paths: Set<str>, codex: Set<str>, files: Set<str>, sessions: Set<str>
+}
+
+priv fn inspect_again(c: Catalog, roots: Vec<Root>) -> Option<Present>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = Present { dirs: Set.new(), paths: Set.new(), codex: Set.new(), files: Set.new(), sessions: Set.new() }
+    // The normal walk skips files with other extensions and tolerates a disappearing
+    // subfolder. Here a renamed file matters and any failed listing must stop the purge.
+    for r in checked_roots(roots) {
+        if entry_kind(r.path)? is .None { continue }
+        let pending: Vec<str> = [r.path.clone()]
+        loop {
+            let dir = pending.pop() catch { std.NotFound {} => break }
+            if !(entry_kind(dir)? is .Some(.Dir)) { return .None }
+            let names = std.sys.Fs.list_lossless(dir)?
+            if names.invalid.len() > 0 { return .None }
+            let _ = p.dirs.insert(dir.clone())
+            for e in names.entries {
+                let path = "$dir/${e.name}"
+                if e.kind is .Dir {
+                    if !SKIP.contains(e.name) { pending.push(path) }
+                    continue
+                }
+                let _ = p.paths.insert(key_of(path, .Claude))
+                if r.agent is .Codex {
+                    let _ = p.codex.insert(file_id(Source { path: path.clone(), agent: .Codex }))
+                }
+                if !(e.kind is .File) { continue }
+                let st = std.sys.Fs.lstat(path)?
+                if !(st.kind is .File) { return .None }
+                if st.file_id() is .Some(id) { let _ = p.files.insert(file_mark(id)) }
+            }
+        }
+    }
+    for s in c.sources {
+        if s.dead || s.path.len() == 0 { continue }
+        if p.paths.contains(key_of(s.path, .Claude)) { let _ = p.sessions.insert(session_mark(s)) }
+    }
+    .Some(p)
+}
+
+priv fn absent(s: Source, r: Root, m: Missing, p: Present) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = above(s.path)
+    if !p.dirs.contains(r.path) || !p.dirs.contains(parent) || p.sessions.contains(session_mark(s)) { return false }
+    if m.file is .Some(id) && p.files.contains(file_mark(id)) { return false }
+    if s.agent is .Codex {
+        // An archived worker keeps its own id. Its session field names the parent.
+        let own = if s.sub.len() > 0 { s.sub.clone() } else { s.session.clone() }
+        if p.codex.contains(file_id(s)) || p.codex.contains(own) { return false }
+    }
+    let path = key_of(s.path, .Claude)
+    if p.paths.contains(path) || entry_kind(path)? is .Some(_) || entry_kind("$path.zst")? is .Some(_) { return false }
+    let .Some(a) = folder_id(r.path) else { return false }
+    let .Some(b) = folder_id(parent) else { return false }
+    m.owner == a && m.parent == b
+}
+
+/// A shared session id alone must never select a different file. The decision is per source,
+/// and a new file with the old id protects the old text too.
+priv fn selection(c: Catalog, roots: Vec<Root>, missing: Vec<Missing>) -> Option<Vec<bool>>
+    needs { std.sys.Fs } {
+    let take = Vec.filled(c.sources.len(), false)
+    if missing.len() == 0 { return .Some(take) }
+    let seen = inspect_again(c, roots) catch { std.sys.IoError { .. } => return .None }
+    let .Some(p) = move seen else { return .None }
+    let keys: Set<str> = Set.new()
+    for m in missing {
+        let s = c.sources[m.slot].clone()
+        let id = session_mark(s)
+        if !keys.insert(id.clone()) { let _ = p.sessions.insert(id) }
+    }
+    for m in missing {
+        take[m.slot] = absent(c.sources[m.slot], roots[m.root], m, p) catch { std.sys.IoError { .. } => return .None }
+    }
+    .Some(take)
+}
+
+/// Include superseded versions of the selected files, never a whole session just by its id.
+priv fn with_superseded(c: Catalog, take: Vec<bool>) -> Vec<bool> {
+    let paths: Set<str> = Set.new()
+    for i in 0..take.len() {
+        if take[i] { let _ = paths.insert("${c.sources[i].account}\n${key_in(c.sources[i])}") }
+    }
+    let all = take.clone()
+    for i in 0..all.len() {
+        if c.sources[i].dead && c.sources[i].path.len() > 0 {
+            all[i] = paths.contains("${c.sources[i].account}\n${key_in(c.sources[i])}")
+        }
+    }
+    all
+}
+
+/// The marker means only that obsolete files may remain. In particular it is never a list
+/// of deletions to replay against a different index. The caller holds the writer lock.
+fn finish_removing(c: Catalog, home: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let old = unswept(c, home)?
+    // After interruption the catalog that survived is authoritative. Make it durable
+    // before unlinking any previous or partially written files.
+    if old.len() > 0 { flush_index(home)? }
+    let done = clear_notes(home, std.sys.Fs.list(home)?)?
+    for name in old { if !remove_ours("$home/$SEGMENTS/$name")? { done = false } }
+    if !done {
+        warn("some old index files are still in use. Marrow will try to remove them again on the next run")
+        return
+    }
+    flush_index(home)?
+    std.sys.Fs.remove("$home/$REMOVING")?
+}
+
+priv fn describe_missing(c: Catalog, plan: Candidates, take: Vec<bool>, action: Removal)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let (texts, files) = (0u64, 0u64)
+    let ids: Set<str> = Set.new()
+    for m in plan.files {
+        if !take[m.slot] { continue }
+        let s = c.sources[m.slot].clone()
+        let id = whole_id(s)
+        let _ = ids.insert(id.clone())
+        texts += s.said
+        files += 1
+        out.push_str("  $id   ${counted(s.said, "text")}   ${s.path}\n")
+    }
+    let uncertain = plan.skipped + plan.files.len() - files
+    if plan.backups > 0 { out.push_str("Keeping ${counted(plan.backups, "backup import")}.\n") }
+    if uncertain > 0 { out.push_str("Keeping ${counted(uncertain, "transcript")} whose deletion could not be confirmed.\n") }
+    if plan.unknown > 0 {
+        out.push_str("An older version did not record the origin of ${counted(plan.unknown, "missing transcript")}. These may be backup imports. To preview them too, run marrow forget --deleted --include-older.\n")
+    }
+    if files == 0 { out.push_str("No deleted transcripts selected. Nothing has been removed.\n") }
+    else {
+        let option = if action.older { " --include-older" } else { "" }
+        if action.older { out.push_str("This selection can include backup imports made by an older version.\n") }
+        out.push_str("${counted(ids.len(), "session")}, ${counted(files, "transcript")}, ${counted(texts, "text")}. The index may hold the only copy. Nothing has been removed yet.\n  marrow forget --deleted$option --yes\n")
+    }
+    say(out.to_str() ?? "")?
+}
+
+priv fn uncertain_deletion(manual: bool) needs { std.sys.Stdio } fails { marrow.Refused } {
+    let why = "could not confirm which transcripts were deleted. Kept their text. Check the folders and run marrow index again"
+    if manual { fail Refused { why } }
+    warn(why)
+}
+
+/// Check absence again after rewriting segments. Nothing is published if the decision has
+/// changed in the meantime. The old catalog continues to name all the original segments.
+fn remove_deleted(home: str, mut c: Catalog, roots: Vec<Root>, named: Named, sum: Added, setting: Option<u64>, action: Removal)
+    needs { Machine, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
+    if sum.closed.len() > 0 || sum.failed > 0 { uncertain_deletion(action.manual)?; return }
+    let .Some(scope) = removal_scope(roots, named) else { uncertain_deletion(action.manual)?; return }
+    let t = Tracked.read(home, setting ?? 0, scope)
+    let included: Vec<Project> = []
+    if named.exclude.len() > 0 {
+        let copy = c.clone()
+        included = stored_projects(home, mut copy, named.exclude)?
+    }
+    let plan = missing_files(c, roots, sum.observed, included, action, mut t)
+    let .Some(take) = selection(c, roots, plan.files) else { uncertain_deletion(action.manual)?; return }
+    if action.manual && (!action.yes || !take.contains(true)) {
+        describe_missing(c, plan, take, action)?
+        return
+    }
+    if take.contains(true) {
+        let next = c.clone()
+        let all = with_superseded(c, take)
+        std.sys.Fs.write_durable("$home/$REMOVING", std.bytes.of_str(REMOVING_HEAD), .Stable)?
+        let _ = purge_files(mut next, home, all, .Deleted)?
+        let confirm = selection(c, roots, plan.files)
+        let same = deletion_setting(home)? == setting && removal_scope(roots, named) == .Some(scope) &&
+            asked_of(roots, named.forgotten, named.exclude) == asked_of(load_roots(home)?, forgotten_in(home)?, exclusions(home)?)
+        if !same || !(confirm is .Some(check) && check == take) {
+            finish_removing(c, home)?
+            uncertain_deletion(action.manual)?
+            return
+        }
+        let (texts, files) = (0u64, 0u64)
+        for i in 0..take.len() { if take[i] { texts += c.sources[i].said; files += 1 } }
+        let _ = put_out(mut next, home)?
+        c = move next
+        finish_removing(c, home)?
+        let message = "removed ${counted(texts, "text")} from ${counted(files, "deleted transcript")} in the index"
+        if action.manual { say("$message\n")? } else { warn(message) }
+    }
+    if !action.manual { t.record(home)? }
+}

@@ -65,7 +65,7 @@ priv fn Folders.add_dir(mut f: Folders, path: str, root: u64, stamp: u64) {
 }
 
 /// What all of `folders` depends on besides the disk. With other roots or other forgotten sessions it starts anew.
-priv fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, exclude: Vec<ProjectFolder>) -> u64 {
+fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, exclude: Vec<ProjectFolder>) -> u64 {
     let o = std.bytes.Bytes.new()
     for r in roots { o.push_str("${r.account}\n${r.agent.name()}\n${r.path}\n") }
     for x in forgotten { o.push_str("\n$x") }
@@ -168,7 +168,7 @@ priv fn check(f: Folders, roots: Vec<Root>, from: u64, end: u64, now: i64) -> Ch
 pub struct Look { old: Folders, states: Vec<u8>, moved: Vec<Moved>, walked: Walk, asked: u64 }
 
 /// The folder that `path` is in.
-priv fn above(path: str) -> str {
+fn above(path: str) -> str {
     let i = path.len()
     while i > 0 && path.byte(i - 1) != '/' { i -= 1 }
     if i == 0 { "" } else { path[0..i - 1].clone() }
