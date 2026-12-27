@@ -65,10 +65,11 @@ priv fn Folders.add_dir(mut f: Folders, path: str, root: u64, stamp: u64) {
 }
 
 /// What all of `folders` depends on besides the disk. With other roots or other forgotten sessions it starts anew.
-priv fn asked_of(roots: Vec<Root>, forgotten: Vec<str>) -> u64 {
+priv fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, exclude: Vec<str>) -> u64 {
     let o = std.bytes.Bytes.new()
     for r in roots { o.push_str("${r.account}\n${r.agent.name()}\n${r.path}\n") }
     for x in forgotten { o.push_str("\n$x") }
+    for path in exclude { o.push_str("\n\texclude\t$path") }
     std.hash.wyhash(o, 0)
 }
 
@@ -169,8 +170,8 @@ priv fn above(path: str) -> str {
 const LOOK_TASK: u64 = 1000
 
 /// Looks for every transcript under `roots`. `now` is in nanoseconds. With `all`, every folder is opened.
-pub fn look(home: str, roots: Vec<Root>, forgotten: Vec<str>, now: i64, all: bool) -> Look needs { std.sys.Fs, Bulk, std.tasks.Tasks } {
-    let asked = asked_of(roots, forgotten)
+pub fn look(home: str, roots: Vec<Root>, forgotten: Vec<str>, now: i64, all: bool, exclude: Vec<str> = []) -> Look needs { std.sys.Fs, Bulk, std.tasks.Tasks } {
+    let asked = asked_of(roots, forgotten, exclude)
     let old = if all { Folders.new() } else { Folders.load(home, asked) }
     let n = old.count()
     let cuts: Vec<u64> = [0]

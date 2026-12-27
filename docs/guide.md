@@ -33,14 +33,13 @@ Two more files are optional, with one name on each line:
 
 ### Leave a project out
 
-Marrow reads all projects in these folders, and an agent in one project can find what was said in another. If that must not happen, for example with work for a client, name the projects to read in `~/.marrow/roots` instead of the folder that holds them all:
+Put the full path of each project folder on its own line in `~/.marrow/exclude`, for example `~/work/shop`.
 
-```
-home	claude	~/.claude/projects/-Users-sam-shop
-home	claude	~/.claude/projects/-Users-sam-website
-```
+This works for Claude Code, Codex, agy and Pi. It covers folders below that one and the session's subagents. Use the path the agent records as its working folder. If you also use a link or another name for it, list that name too. Use UTF-8. Blank lines and lines starting with `#` are fine. A list with no paths, a relative path, `..`, a wildcard or a file Marrow cannot read stops the command. Delete the file to include all projects again.
 
-Do this before the first run. A project that you leave out later stays in the index until you delete `~/.marrow` or take its sessions out with `marrow forget`. Codex and agy keep the sessions of all projects in the same folders, so for them you can only leave out everything or nothing.
+Marrow reads enough of each new transcript to tell which project it belongs to. It skips the ones you exclude. If it cannot tell the folder or find the parent, it leaves the transcript out and tells you. This often happens with agy. Keep its `history.jsonl` next to `brain` and run `marrow index`. A path in a tool call alone does not tell Marrow where a session started.
+
+Existing sessions disappear from search straight away. Their text stays on disk in case you change your mind. To take them out for good, run `marrow forget --excluded` to see the sessions and which transcripts are gone. Then run `marrow forget --excluded --yes` if you are sure. This can destroy the only copy. It skips unknown projects. If an id is shared with another project, Marrow refuses to forget it. Sessions you forget stay forgotten even if you remove the list.
 
 ### What it keeps
 
@@ -60,7 +59,7 @@ The text stays in the index when the transcript is deleted later. Claude Code de
 ## Privacy
 
 - Marrow makes no network connections, and its index stays on your computer. What a search prints goes to the agent that ran it, and so to the company whose model that agent uses, like everything else your agent reads.
-- The index is in `~/.marrow`. Only your user account can read it (on Windows, administrators can too), and it is not encrypted. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `ignore` and `programs` belong in that folder then, too.
+- The index is in `~/.marrow`. Only your user account can read it (on Windows, administrators can too), and it is not encrypted. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `exclude`, `ignore` and `programs` belong in that folder then, too.
 - What looks like a key or a password is replaced by `[secret]` before it is stored. That can't find every one, so treat the index as you treat the transcripts. `marrow raw` prints the original line of a transcript with nothing masked. [SECURITY.md](../SECURITY.md) says more.
 - To remove everything it stored, delete `~/.marrow`. The list of sessions you had it forget goes too, so if Marrow runs again, it reads those again.
 

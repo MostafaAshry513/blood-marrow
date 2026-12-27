@@ -1,0 +1,286 @@
+/// One exclusion list for transcripts of every kind.
+namespace marrow
+
+test "a project and its children leave no new texts or headings in the index" {
+    provide { Real } { at_home { mut h =>
+        put("${h.path}/exclude", "# one folder per line\r\n/tmp/demo/\r\n")?
+        put(h.file(), said("walrus swimming", session: "aaaa1111").replace("/tmp/demo", "/tmp/demo/pond"))?
+        put(h.file("two"), said("heron singing", session: "bbbb2222").replace("/tmp/demo", "/tmp/demolition"))?
+        put(h.file("three"), from_sub("badger working", "aaaa1111", "cc").replace("/tmp/demo", "/tmp/other"))?
+        assert h.finds("heron")? && !h.finds("walrus")? && !h.finds("badger")?
+        let c = Catalog.load(h.path)?
+        assert c.sources.len() == 1 && c.sources[0].session == "bbbb2222"
+        assert h.having("walrus")?.len() == 0 && h.having("badger")?.len() == 0
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")? && h.finds("badger")?
+    }? }
+}
+
+test "Codex grandchildren are left out even when seen first or in an archive" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put("${h.path}/exclude", "/tmp/demo")?
+        let mid = "\"id\": \"$SECOND\", \"parent_thread_id\": \"$FIRST\", \"thread_source\": \"subagent\""
+        let last = "\"id\": \"$THIRD\", \"parent_thread_id\": \"$SECOND\", \"thread_source\": \"subagent\""
+        put(h.file("one"), "${codex_start(last).replace("/tmp/demo", "/tmp/other")}${typed("swimming walrus")}")?
+        put(h.file("two"), "${codex_start(mid).replace("/tmp/demo", "/tmp/other")}${typed("flying heron")}")?
+        put(h.file("three"), "${codex_start("\"id\": \"$FIRST\"")}${typed("running badger")}")?
+        pack(h.file("three"))?
+        h.run(["index", "--fresh"])?
+        assert Catalog.load(h.path)?.sources.len() == 0
+        assert !h.finds("walrus")? && !h.finds("heron")? && !h.finds("badger")?
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")? && h.finds("heron")? && h.finds("badger")?
+    }? }
+}
+
+test "Pi works with a list of folders under home" {
+    provide { Real } { at_home { mut h =>
+        let file = h.pi()?
+        put(file, "${pi_start(PI_ID, "${h.path}/work/trees/oak")}${pi_said("one", "", "the oak grows")}")?
+        put("${h.path}/exclude", "/tmp/other\n~/work/trees")?
+        assert !h.finds("oak")? && Catalog.load(h.path)?.sources.len() == 0
+        put("${h.path}/exclude", "~/work/tree")?
+        assert h.finds("oak")?
+    }? }
+}
+
+test "agy leaves out an unknown workspace even when a tool mentions a folder" {
+    provide { Real } { at_home { mut h =>
+        let brain = "${h.path}/agy/brain"
+        h.roots([("me", "agy", brain.clone())])?
+        for (id, ask) in [("aaaa1111", "count the walrus"), ("bbbb2222", "count the badger"), ("cccc3333", "count the heron")] {
+            let logs = "$brain/$id/.system_generated/logs"
+            std.sys.Fs.make_dir_all(logs)?
+            let text = step("USER_INPUT", "<USER_REQUEST>\n$ask\n</USER_REQUEST>")
+            text.push(step_running("Looking", "ls nest", "/tmp/other"))
+            put("$logs/transcript_full.jsonl", text)?
+        }
+        put("${h.path}/agy/history.jsonl", "{\"display\":\"count the walrus\",\"workspace\":\"/tmp/demo\"}\n{\"display\":\"count the heron\",\"workspace\":\"/tmp/other\"}\n")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        let r = h.ran(["index"])?
+        assert r.code == 0 && r.err.contains("folder") && r.err.contains("exclude") && r.err.contains("1 is from agy") && r.err.contains("history.jsonl")
+        assert !h.finds("badger")? && !h.finds("walrus")? && h.finds("heron")?
+        assert Catalog.load(h.path)?.sources.len() == 1
+    }? }
+}
+
+test "excluding old texts hides them until the setting is removed or a forget is confirmed" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("walrus swimming", session: "aaaa1111"))?
+        put(h.file("two"), said("heron singing", session: "bbbb2222").replace("/tmp/demo", "/tmp/demolition"))?
+        assert h.finds("walrus")?
+        std.sys.Fs.remove(h.file("one"))?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("walrus")? && h.finds("heron")?
+        let reads: Vec<Vec<str>> = [["list"], ["files"], ["stats"], ["show", "aaaa1111"], ["raw", "aaaa1111", "1"]]
+        for cmd in reads {
+            let r = h.ran(cmd)?
+            assert !r.out.contains("walrus") && !r.err.contains("walrus")
+        }
+        h.run(["index", "--fresh"])?
+        assert h.run(["stats"])?.contains("1 transcript hidden by exclude")
+        let preview = h.run(["forget", "--excluded"])?
+        assert preview.contains("aaaa1111") && preview.contains("only copy") && preview.contains("forget --excluded --yes") && !preview.contains("bbbb2222")
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        h.run(["forget", "--excluded", "--yes"])?
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.having("walrus")?.len() == 0 && !h.finds("walrus")? && h.finds("heron")?
+    }? }
+}
+
+test "a broken exclusion list does not fall back to the old index" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("walrus swimming", session: "aaaa1111"))?
+        assert h.finds("walrus")?
+        let file = "${h.path}/exclude"
+        for bad in ["relative", "/tmp/demo\n../other", "/tmp/other/../demo", "/tmp/*", "~somewhere", ""] {
+            put(file, bad)?
+            let reads: Vec<Vec<str>> = [["walrus"], ["index"], ["list"], ["files"], ["stats"], ["show", "aaaa1111"]]
+            for cmd in reads {
+                let err = h.refused(cmd)?
+                assert err.contains("exclude") && !err.contains("swimming")
+            }
+        }
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.make_dir_all(file)?
+        assert h.refused(["walrus"])?.contains("exclude")
+    }? }
+}
+
+test "a second reader observes a new exclusion while the writer has the lock" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("walrus swimming", session: "aaaa1111"))?
+        assert h.finds("walrus")?
+        let lock = std.sys.Fs.open("${h.path}/lock", .ReadWriteCreate)?
+        defer std.sys.close_quiet(move lock)
+        std.sys.Fs.lock(lock, .Exclusive)?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("walrus")?
+        let reads: Vec<Vec<str>> = [["files"], ["list"], ["again", "walrus"], ["show", "aaaa1111"], ["raw", "aaaa1111", "1"], ["walrus", "--session", "aaaa1111"]]
+        for cmd in reads {
+            let r = h.ran(cmd)?
+            assert !r.out.contains("swimming") && !r.err.contains("swimming")
+        }
+        put("${h.path}/exclude", "/tmp/demo\nmistake")?
+        assert h.refused(["walrus"])?.contains("line 2")
+    }? }
+}
+
+test "an exclusion is checked on import and before reading a new tail" {
+    provide { Real } { at_home { mut h =>
+        h.move_in()?
+        put(h.file("one"), said("the walrus sings", session: "aaaa1111"))?
+        assert h.finds("walrus")?
+        put("${h.path}/exclude", "/tmp/demo/")?
+        let copies = h.archive("old", said("the badger sings", session: "bbbb2222"), packed: true)?
+        h.run(["import", copies.clone()])?
+        add(h.file("one"), said("the heron sings", session: "aaaa1111"))?
+        h.run(["index"])?
+        h.run(["index", "--fresh"])?
+        let c = Catalog.load(h.path)?
+        assert c.sources.len() == 1 && c.sources[0].said == 1
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")? && h.finds("heron")? && !h.finds("badger")?
+        h.run(["import", copies])?
+        assert h.finds("badger")?
+    }? }
+}
+
+test "project forgetting never takes along another account that shares an id" {
+    provide { Real } { at_home { mut h =>
+        let other = "${h.src}/../other"
+        std.sys.Fs.make_dir_all(other)?
+        h.roots([("me", "claude", h.src.clone()), ("else", "claude", other.clone())])?
+        put(h.file(), said("walrus swimming", session: "aaaa1111"))?
+        put("$other/b.jsonl", said("heron singing", session: "aaaa1111").replace("/tmp/demo", "/tmp/other"))?
+        assert h.finds("walrus")? && h.finds("heron")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("walrus")? && h.finds("heron")?
+        assert h.refused(["forget", "--excluded", "--yes"])?.contains("Nothing was forgotten")
+        assert h.refused(["forget", "--excluded", "aaaa1111"])?.contains("not both")
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")? && h.finds("heron")? && !std.sys.Fs.exists("${h.path}/forgotten")?
+    }? }
+}
+
+test "nothing whose project is unknown is forgotten with an excluded project" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("walrus swimming", session: "aaaa1111"))?
+        put(h.file("two"), said("heron singing", session: "bbbb2222").replace("/tmp/demo", ""))?
+        assert h.finds("walrus")? && h.finds("heron")?
+        std.sys.Fs.remove(h.file("two"))?
+        put("${h.path}/exclude", "/tmp/demo")?
+        let r = h.ran(["forget", "--excluded"])?
+        assert r.code == 0 && r.err.contains("unknown") && r.out.contains("aaaa1111") && !r.out.contains("bbbb2222")
+        h.run(["forget", "--excluded", "--yes"])?
+        assert !h.finds("heron")? && h.run(["forget", "--excluded"])?.contains("no sessions")
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("heron")? && !h.finds("walrus")?
+    }? }
+}
+
+test "folders keep a drive and complete components when the transcript came from Windows" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put("${h.path}/exclude", "\u{FEFF}C:\\Work\\Oak\\\r\n")?
+        let oak = codex_start("\"id\": \"$FIRST\"").replace("/tmp/demo", "c:/work/oak/branch")
+        let other = codex_start("\"id\": \"$SECOND\"").replace("/tmp/demo", "c:/work/oaks")
+        put(h.file("one"), "$oak${typed("walrus swimming")}")?
+        put(h.file("two"), "$other${typed("heron singing")}")?
+        assert h.finds("heron")? && !h.finds("walrus")?
+    }? }
+}
+
+test "a link or broken UTF8 in place of the exclude file stops a search" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("walrus swimming"))?
+        assert h.finds("walrus")?
+        let file = "${h.path}/exclude"
+        std.sys.Fs.write(file, [255, 254, 4, 0])?
+        assert h.refused(["walrus"])?.contains("UTF-8")
+        std.sys.Fs.remove(file)?
+        link(h.src, file)?
+        assert h.refused(["walrus"])?.contains("exclude")
+    }? }
+}
+
+test "a Codex parent link alone is enough to keep a worker out" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        let child = "\"id\": \"$SECOND\", \"parent_thread_id\": \"$FIRST\""
+        put(h.file("one"), "${codex_start(child).replace("/tmp/demo", "/tmp/other")}${typed("swimming walrus")}")?
+        put(h.file("two"), "${codex_start("\"id\": \"$FIRST\"")}${typed("flying heron")}")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("walrus")? && !h.finds("heron")?
+        assert Catalog.load(h.path)?.sources.len() == 0
+    }? }
+}
+
+test "an old agy tool path or a matching prompt from another session proves no workspace" {
+    provide { Real } { at_home { mut h =>
+        let brain = "${h.path}/agy/brain"
+        h.roots([("me", "agy", brain.clone())])?
+        let logs = "$brain/aaaa1111/.system_generated/logs"
+        std.sys.Fs.make_dir_all(logs)?
+        let text = step("USER_INPUT", "<USER_REQUEST>\ncount the walrus\n</USER_REQUEST>")
+        text.push(step_running("Looking", "ls nest", "/tmp/other"))
+        put("$logs/transcript_full.jsonl", text)?
+        assert h.finds("walrus")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("walrus")?
+        let line = "{\"display\":\"count the walrus\",\"workspace\":\"/tmp/other\",\"conversationId\":\"bbbb2222\"}\n"
+        put("${h.path}/agy/history.jsonl", line)?
+        assert !h.finds("walrus")?
+        put("${h.path}/agy/history.jsonl", line.replace("bbbb2222", "aaaa1111"))?
+        assert h.finds("walrus")?
+        add("${h.path}/agy/history.jsonl", line.replace("bbbb2222", "aaaa1111").replace("/tmp/other", "/tmp/demo"))?
+        assert !h.finds("walrus")?
+        assert h.run(["forget", "--excluded"])?.contains("no sessions")
+    }? }
+}
+
+test "a session continued in two projects is hidden but not silently purged" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("walrus swimming", session: "aaaa1111"))?
+        put(h.file("two"), said("heron singing", session: "aaaa1111").replace("/tmp/demo", "/tmp/other"))?
+        assert h.finds("walrus")? && h.finds("heron")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("walrus")? && !h.finds("heron")?
+        assert h.refused(["forget", "--excluded", "--yes"])?.contains("Nothing was forgotten")
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("walrus")? && h.finds("heron")?
+    }? }
+}
+
+test "an index upgrade keeps the only copy private and recoverable" {
+    provide { Real } { at_home { mut h =>
+        put_format(6, h.path)?
+        put("${h.path}/exclude", "/home/sam/code")?
+        let out = h.run(["files"])?
+        assert !out.contains("6a6a6a6a") && h.run(["forget", "--excluded"])?.contains("only copy")
+        assert !std.sys.Fs.exists("${h.path}/upgrading-1")? && !std.sys.Fs.exists("${h.path}/old-6")?
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.run(["files"])?.contains("6a6a6a6a")
+    }? }
+}
+
+test "an agy script has a workspace without becoming a typed request" {
+    provide { Real } { at_home { mut h =>
+        let brain = "${h.path}/agy/brain"
+        h.roots([("me", "agy", brain.clone())])?
+        let logs = "$brain/aaaa1111/.system_generated/logs"
+        std.sys.Fs.make_dir_all(logs)?
+        let ask = "a task for the agent which is the same each time asks how many herons have returned"
+        put("$logs/transcript_full.jsonl", step("USER_INPUT", "<USER_REQUEST>\n$ask\n</USER_REQUEST>"))?
+        let history = ""
+        for k in 0..10 { history.push("{\"display\":\"$ask $k\",\"workspace\":\"/tmp/other\",\"conversationId\":\"aaaa1111\"}\n") }
+        put("${h.path}/agy/history.jsonl", history)?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert h.finds("herons")? && h.hits(["herons", "--mine"])?.len() == 0
+        put("${h.path}/exclude", "/tmp/other")?
+        assert !h.finds("herons")? && h.run(["forget", "--excluded"])?.contains("aaaa1111")
+    }? }
+}

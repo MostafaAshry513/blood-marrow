@@ -4,7 +4,7 @@ namespace marrow
 /// Names that change how transcripts are read: commands whose calls and results are left out, such as
 /// history search finding itself, and programs that start sessions, so that nobody typed what those hold.
 /// `forgotten` has the ids of the sessions that are not to be read.
-pub struct Named { ignore: Vec<str>, programs: Vec<str>, forgotten: Vec<str> = [] }
+pub struct Named { ignore: Vec<str>, programs: Vec<str>, forgotten: Vec<str> = [], exclude: Vec<str> = [] }
 
 /// The texts of one line. Roles: `m` typed by the person, `a` the agent's prose, `b` a prompt from
 /// a script or another agent, `c` a tool call, `t` a tool result, `s` what a call looked up in past sessions.
@@ -421,7 +421,7 @@ priv fn codex_opening(p: std.json.Cursor, mut src: Source, mut s: Said) fails { 
     let own = p.str_or("id", "")?
     let root = p.str_or("session_id", "")?
     let parent = p.str_or("parent_thread_id", "")?
-    let sub = p.str_or("thread_source", "")? == "subagent"
+    let sub = parent.len() > 0 || p.str_or("thread_source", "")? == "subagent"
     if p.get_field("source")? is .Some(from) {
         if from.kind()? is .Object {
             // Before May 2026 only this said that a session was a subagent's, and whose.
@@ -485,7 +485,7 @@ priv fn codex_item(p: std.json.Cursor, mut src: Source, mut s: Said) fails { std
 const NEXT: str = "next"
 
 /// A line of an agy transcript is one step: a request, what the agent said and called, or a result.
-priv fn agy_line(c: std.json.Cursor, kind: str, typed: Map<u64, str>, mut src: Source, mut s: Said) fails { std.json.Bad } {
+priv fn agy_line(c: std.json.Cursor, kind: str, typed: Map<u64, str>, workspaces: Map<u64, str>, mut src: Source, mut s: Said) fails { std.json.Bad } {
     if src.session.len() == 0 { src.session = conversation_of(src.path) }
     if kind != "USER_INPUT" && kind != "PLANNER_RESPONSE" && kind != "GENERIC" && kind != "SYSTEM_MESSAGE" { return }
     s.at = seconds(c.str_or("created_at", "")?)
@@ -503,9 +503,14 @@ priv fn agy_line(c: std.json.Cursor, kind: str, typed: Map<u64, str>, mut src: S
     } else if kind == "USER_INPUT" {
         let request = tagged(std.bytes.of_str(text), "user_request")
         one.push_str(if request.len() > 0 { request.trim() } else { text })
-        let folder = typed.lookup(typed_key(one.to_str() ?? ""))
+        let key = typed_key(one.to_str() ?? "")
+        let folder = typed.lookup(key)
         if folder is .None { folder = typed.lookup(typed_key(src.session)) }
         src.auto = folder is .None && (src.auto || src.asks == 0)
+        if s.named.exclude.len() > 0 {
+            folder = workspaces.lookup(conversation_key(src.session))
+            if folder is .None { folder = workspaces.lookup(key) }
+        }
         if folder is .Some(f) { learn_folder(mut src, f) }
         s.put_message(src, one)
     } else if kind == "PLANNER_RESPONSE" {
@@ -520,7 +525,7 @@ priv fn agy_line(c: std.json.Cursor, kind: str, typed: Map<u64, str>, mut src: S
             let name = b.str_or("name", "")?
             if b.get_field("args")? is .Some(a) {
                 call(name, a, mut one)?
-                if src.cwd.len() == 0 { learn_folder(mut src, folder_in(a)?) }
+                if src.cwd.len() == 0 && s.named.exclude.len() == 0 { learn_folder(mut src, folder_in(a)?) }
             } else { one.push_str(name) }
             s.put_call(NEXT, name, one)
         }
@@ -679,14 +684,14 @@ priv fn named_at(text: str, from: u64, open: str) -> str {
 
 /// Reads `line` into `s` and lets it fill in what `src` does not know yet.
 /// `typed` tells which of agy's requests the person typed.
-pub fn read_line(line: [u8], typed: Map<u64, str>, mut src: Source, mut s: Said) fails { std.json.Bad } {
+pub fn read_line(line: [u8], typed: Map<u64, str>, workspaces: Map<u64, str>, mut src: Source, mut s: Said) fails { std.json.Bad } {
     s.clear()
     let c = std.json.Cursor.new(line)
     let kind = c.str_or("type", "")?
     match src.agent {
         .Claude => claude_line(c, kind, mut src, mut s)?,
         .Codex => codex_line(c, kind, mut src, mut s)?,
-        .Agy => agy_line(c, kind, typed, mut src, mut s)?,
+        .Agy => agy_line(c, kind, typed, workspaces, mut src, mut s)?,
         .Pi => pi_line(c, kind, mut src, mut s)?,
     }
 }

@@ -1,0 +1,148 @@
+/// Project exclusions. Keep the catalog intact until the person asks to forget.
+namespace marrow
+
+/// A folder as the transcripts name it. Do not open a path supplied by a transcript.
+/// An unqualified or ambiguous name cannot let a transcript in.
+fn project_path(path: str) -> str {
+    let p = slashed(path)
+    if p.len() == 0 || p.split("/").contains("..") { return "" }
+    for b in std.bytes.of_str(p) { if b < 32 { return "" } }
+    if std.path.is_fully_qualified_win(p) { return lowered(slashed(std.path.normalize_in(.Windows, p))) }
+    if !p.starts_with("/") { return "" }
+    std.path.normalize_in(.Posix, p)
+}
+
+/// A missing file is the only way to turn this off. A dangling link, a file being rewritten and a
+/// permissions error must not turn a search into one over the whole history.
+fn exclusions(home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
+    let name = "$home/exclude"
+    let problem = Refused { why: "cannot read $name. Make it a regular file with one full folder path per line, or remove it to include all projects" }
+    let kind = entry_kind(name) catch { _ => fail problem }
+    let .Some(k) = kind else { return [] }
+    if !(k is .File) { fail problem }
+    let text = settings(name) catch { std.sys.IoError { .. } => fail problem, _ => ? }
+    let out: Vec<str> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let path = from_home(slashed(given_path(line)), home_dir())
+        let p = project_path(path)
+        if p.len() == 0 || path.contains("*") || path.contains("?") || path.contains("\"") || path.contains(" #") {
+            fail Refused { why: "$name, line ${i + 1}: write one full folder path, from /, a drive or ~/ on, without .. or wildcards" }
+        }
+        if !out.contains(p) { out.push(p) }
+    }
+    if out.len() == 0 { fail problem }
+    out
+}
+
+@derive(Copy, Eq)
+enum Project { Included, Excluded, Unknown }
+
+priv fn place_of(path: str, exclude: Vec<str>) -> Project {
+    let p = project_path(path)
+    if p.len() == 0 { return .Unknown }
+    for x in exclude {
+        if p == x || p.starts_with(x) && (x.ends_with("/") || p.byte(x.len()) == '/') { return .Excluded }
+    }
+    .Included
+}
+
+/// In an old catalog an agy folder can be just a path from a tool call. Only a workspace
+/// confirmed by its history may stand for a project. A worker takes its parent's decision.
+priv fn recorded(s: Source, typed: Map<u64, str>, exclude: Vec<str>) -> Project {
+    if !(s.agent is .Agy) { return place_of(s.cwd, exclude) }
+    let id = if s.sub.len() == 0 { s.session.clone() } else { s.sub.clone() }
+    if typed.lookup(conversation_key(id)) is .Some(folder) { return place_of(folder, exclude) }
+    let folder = typed.lookup(typed_key(s.first)) ?? ""
+    if project_path(folder) != project_path(s.cwd) { return .Unknown }
+    place_of(folder, exclude)
+}
+
+/// Whether each transcript belongs to an excluded project. Parents may come after their workers,
+/// or in the earlier catalog. A Codex worker may name another worker as its parent. Resolve the
+/// links before any worker writes texts. An orphan or a cycle without a parent stays unknown.
+fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, exclude: Vec<str>) -> Vec<Project> {
+    let out: Vec<Project> = []
+    let excluded: Set<str> = Set.new()
+    let included: Set<str> = Set.new()
+    let mains: Vec<(u64, str)> = []
+    let links: Vec<(u64, str, str)> = []
+    for i in 0..old.len() + new.len() {
+        let s = if i < old.len() { old[i].clone() } else { new[i - old.len()].clone() }
+        if s.dead { out.push(.Unknown); continue }
+        let p = if i < old.len() { recorded(s, typed, exclude) } else { place_of(s.cwd, exclude) }
+        let key = session_key(s)
+        if s.sub.len() == 0 {
+            if p == .Excluded { let _ = excluded.insert(key.clone()) }
+            if p == .Included { let _ = included.insert(key.clone()); mains.push((i, key)) }
+        } else {
+            let own = "${s.agent.name()}/${s.account}/${s.sub}"
+            links.push((i, key, own))
+        }
+        out.push(p)
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for (i, parent, child) in links {
+            if excluded.contains(parent) || out[i] == .Excluded {
+                if excluded.insert(child.clone()) { changed = true }
+            } else if included.contains(parent) && included.insert(child.clone()) { changed = true }
+        }
+    }
+    // A continued session can name two projects. Hide both parts, but never make an unrelated
+    // part a candidate for permanent removal just because it shares an id.
+    for (i, key) in mains { if excluded.contains(key) { out[i] = .Unknown } }
+    for (i, parent, child) in links {
+        out[i] = if excluded.contains(parent) || excluded.contains(child) { .Excluded }
+            else if included.contains(parent) { .Included } else { .Unknown }
+    }
+    out
+}
+
+@derive(Copy)
+struct Unknown { n: u64 = 0, agy: u64 = 0 }
+
+fn Unknown.add(mut u: Unknown, agent: Agent) {
+    u.n += 1
+    if agent is .Agy { u.agy += 1 }
+}
+
+fn Unknown.report(u: Unknown) needs { std.sys.Stdio } {
+    if u.n == 0 { return }
+    let which = if u.n == 1 { "1 transcript" } else { "${u.n} transcripts" }
+    let more = if u.agy > 0 { " Of these, ${u.agy} ${if u.agy == 1 { "is" } else { "are" }} from agy. Keep history.jsonl next to brain and run marrow index" } else { "" }
+    warn("exclude is in use. Left out $which because the project folder or parent session is unknown. These stay out of the removal list.$more")
+}
+
+/// A view for one command, made after opening (or reopening) the catalog. Never saved.
+fn visible(home: str, move c: Catalog) -> Catalog needs { Machine } fails { std.sys.IoError, marrow.Refused } {
+    let paths = exclusions(home)?
+    if paths.len() == 0 { return c }
+    let where = stored_projects(home, mut c, paths)?
+    let unknown = Unknown {}
+    for i in 0..where.len() {
+        if c.sources[i].dead || where[i] == .Included { continue }
+        if where[i] == .Unknown { unknown.add(c.sources[i].agent) }
+        c.hidden += 1
+        c.sources[i] = Source { path: "", dead: true }
+    }
+    unknown.report()
+    c
+}
+
+fn stored_projects(home: str, mut c: Catalog, paths: Vec<str>) -> Vec<Project>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, marrow.Refused } {
+    let typed: Map<u64, str> = Map.new()
+    if for s in c.sources { if !s.dead && s.agent is .Agy { break true } } else { false } {
+        typed = typed_in(load_roots(home)?, Copies {}, true)
+        for s in mut c.sources {
+            if s.dead || !(s.agent is .Agy) { continue }
+            let id = if s.sub.len() == 0 { s.session.clone() } else { s.sub.clone() }
+            if typed.lookup(conversation_key(id)) is .Some(folder) { s.cwd = slashed(folder) }
+        }
+    }
+    projects(c.sources, [], typed, paths)
+}
