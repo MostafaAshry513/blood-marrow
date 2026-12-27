@@ -69,7 +69,7 @@ The text stays in the index when the transcript is deleted later. Claude Code de
 
 - Marrow makes no network connections, and its index stays on your computer. What a search prints goes to the agent that ran it, and so to the company whose model that agent uses, like everything else your agent reads.
 - The index is in `~/.marrow`. Only your user account can read it (on Windows, administrators can too), and it is not encrypted. It takes up about 2 GB for one person's 50,000 transcripts. To keep it in another folder, set `MARROW_HOME` to that folder, for yourself and for your agents, and check that nobody else can read that folder. `roots`, `exclude`, `ignore` and `programs` belong in that folder then, too.
-- What looks like a key or a password is replaced by `[secret]` before it is stored. That can't find every one, so treat the index as you treat the transcripts. `marrow raw` prints the original line of a transcript with nothing masked. [SECURITY.md](../SECURITY.md) says more.
+- Marrow replaces likely passwords and keys with `[secret]` before it stores text. It also checks authorization headers and signed download links. It can miss a secret or hide an ordinary word. Treat the index as you treat the transcripts. `marrow raw` prints the original line with nothing masked. [SECURITY.md](../SECURITY.md) says more.
 - To remove everything it stored, delete `~/.marrow`. The list of sessions you had it forget goes too, so if Marrow runs again, it reads those again.
 
 ## How it works
@@ -99,7 +99,7 @@ writable_roots = ["/Users/sam/.marrow"]
 
 **A session is missing.** `marrow index` checks everything again and names the files it could not read. A search leaves out the session that is asking, unless you add `--own`.
 
-**What happens to the index when I update Marrow?** It stays. If a new version stores it in another way, the next command reads all your transcripts once more. For transcripts that are gone, it copies the text from the old index.
+**What happens to the index when I update Marrow?** It stays. If the format changes, the next search or `marrow index` reads all your transcripts once more. For transcripts that are gone, it copies the text from the old index and checks it for secrets again. It can't recover words a previous version already masked.
 
 **It says that a newer version made the index.** Update Marrow. If you want to stay on the older version, `marrow index --fresh` moves that index into a folder inside `~/.marrow` and makes a new one from your transcripts. The text of transcripts that no longer exist is then only in the index that was moved, and Marrow says how many there are before you decide.
 

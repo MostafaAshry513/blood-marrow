@@ -175,7 +175,7 @@ fn conversation_key(id: str) -> u64 { std.hash.wyhash(std.bytes.of_str(id), 1) }
 
 struct Done { at: Vec<u64>, sources: Vec<Source>, parts: Vec<Part>, sum: Added, fault: str, kind: std.sys.IoKind, rewritten: Vec<u64> }
 
-const FORMAT: str = "marrow 7"
+const FORMAT: str = "marrow 8"
 /// The folder that holds only segments.
 pub const SEGMENTS: str = "segments"
 
@@ -487,6 +487,13 @@ pub fn key_of(path: str, agent: Agent) -> str {
     path[from..end].clone()
 }
 
+/// The first request as shown beside the title. Its input has already been masked.
+fn first_request(d: [u8]) -> str {
+    let one = std.bytes.Bytes.new()
+    put_flat(d, 300, mut one)
+    one.to_str() ?? ""
+}
+
 priv fn note(mut src: Source, at: u32, role: u8, d: [u8]) {
     src.said += 1
     // A search of the past is not part of the work that a search looks through.
@@ -502,13 +509,9 @@ priv fn note(mut src: Source, at: u32, role: u8, d: [u8]) {
         if src.from == 0 || at < src.from { src.from = at }
         if at > src.to { src.to = at }
     }
-    let one = std.bytes.Bytes.new()
     if role == 'm' || role == 'b' {
         src.asks += 1
-        if src.first.len() == 0 {
-            put_flat(d, 300, mut one)
-            src.first = one.to_str() ?? ""
-        }
+        if src.first.len() == 0 { src.first = first_request(d) }
     }
 }
 

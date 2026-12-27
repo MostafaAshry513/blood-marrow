@@ -3,6 +3,38 @@ namespace marrow
 test "an older index is carried over and a newer or unknown one is left alone" {
     assert kind_of_format(6, 6) is .Own
     assert kind_of_format(6, 7) is .Older
+    assert kind_of_format(6, 8) is .Older && kind_of_format(7, 8) is .Older
     assert kind_of_format(7, 6) is .Foreign
     assert kind_of_format(3, 7) is .Foreign && kind_of_format(0, 7) is .Foreign
+}
+
+test "an upgrade masks old text, its title and its first request when the transcript is gone" {
+    provide { Real } { at_home { mut h =>
+        let key = "Otter${"Nest".repeat(7)}"
+        let line = "heron Authorization: Basic $key"
+        let c = Catalog { parts: [], sources: [Source {
+            path: h.file(), session: "aaaaaaaa", first: line.clone(), title: line.clone(),
+            lines: 1, said: 1, asks: 1, held: 1, began: 1
+        }] }
+        // The first request was shortened at byte 300, in the middle of a credential.
+        let long = "${"a".repeat(267)} $line"
+        let preview = std.bytes.Bytes.new()
+        put_flat(std.bytes.of_str(long), 300, mut preview)
+        assert preview.to_str()?.contains("Otter")
+        c.sources.push(Source { path: h.file("b"), session: "bbbbbbbb", first: preview.to_str()?, lines: 1, said: 1, asks: 1, held: 1, began: 1 })
+        std.sys.Fs.make_dir_all("${h.path}/$SEGMENTS")?
+        let w = Writer.new()
+        w.add(0, 1, 0, 'm', 1, std.bytes.of_str(line))
+        w.add(1, 1, 0, 'm', 1, std.bytes.of_str(long))
+        let size = w.finish("${h.path}/$SEGMENTS/0w0-0")?
+        c.parts.push(Part { name: "0w0-0", count: w.count, text: w.text, size })
+        c.save(h.path, "marrow 7")?
+        assert h.finds("heron")? && !h.finds(key)?
+        let text = h.run(["show", "aaaaaaaa", "1"])?
+        assert text.contains("heron Authorization: Basic [secret]") && !text.contains(key)
+        let saved = std.sys.Fs.read_text("${h.path}/catalog")?
+        assert saved.count("heron Authorization: Basic [secret]") == 2 && !saved.contains(key)
+        assert !saved.contains("Otter") && saved.contains("bbbbbbbb")
+        assert !std.sys.Fs.exists("${h.path}/upgrading-1")?
+    }? }
 }

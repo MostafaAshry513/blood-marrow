@@ -570,6 +570,14 @@ test "an index of format 7 can be searched, and lists what was looked up" {
     }? }
 }
 
+test "an index of format 8 can be searched and still masks credentials" {
+    provide { Real } { at_home { mut h =>
+        put_format(8, h.path)?
+        assert h.finds("walrus")? && h.finds("willow")?
+        assert h.run(["show", "8a8a8a8a", "2"])?.contains("check the header Authorization: Basic [secret]")
+    }? }
+}
+
 test "an older index is carried over" {
     provide { Real } { at_home { mut h =>
         for (name, id) in [("a", "aaaaaaaa"), ("b", "bbbbbbbb"), ("c", "cccccccc")] {

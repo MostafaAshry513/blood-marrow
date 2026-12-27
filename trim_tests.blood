@@ -91,3 +91,175 @@ test "control codes are not printed" {
     put_visible("a\u{1b}[2J\u{7}b\u{9b}c\u{202e}d\u{7f}\n\té", mut out)
     assert out.to_str()? == "a[2Jbcd\n\té"
 }
+
+test "HTTP credentials are masked even with tabs, padding or no digits" {
+    let key = "${"Giraffe".repeat(4)}+/=="
+    for head in ["Authorization: Basic ", "pRoXy-AuThOrIzAtIoN:\tbasic\t", "Authorization: token ", "Bearer   ", "bearer\t", "X-Api-Key: "] {
+        assert masked("$head$key\nAccept: text/plain") == "${head}[secret]\nAccept: text/plain"
+    }
+    assert masked("\"Authorization\": \"Basic $key\"") == "\"Authorization\": \"Basic [secret]\""
+    assert masked("Authorization: Bearer [secret]") == "Authorization: Bearer [secret]"
+}
+
+test "signatures on download links and webhook keys stay out of the index" {
+    let key = "A${"g4h2".repeat(9)}%2B%3D"
+    for part in ["sig", "X-Amz-Signature", "X-Goog-Signature"] {
+        let url = "https://example.org/archive?file=sample&$part="
+        assert masked("$url$key&next=yes") == "${url}[secret]&next=yes"
+    }
+    let hook = "https://discord.com/api/webhooks/${"42".repeat(9)}/"
+    assert masked("$hook${"gB4m".repeat(10)}?wait=true") == "${hook}[secret]?wait=true"
+}
+
+test "quoted passwords stay whole in settings, addresses, and commands" {
+    let phrase = "blue${" flying"} whale"
+    let punct = "blue${"4"};&=,!? coral"
+    for value in [phrase, punct] {
+        assert masked("password = '$value' next") == "password = '[secret]' next"
+        assert masked("DB_PASSWORD = '$value' next") == "DB_PASSWORD = '[secret]' next"
+        assert masked("--password\t\"$value\" next") == "--password\t\"[secret]\" next"
+        assert masked("curl -u 'sam:$value' host") == "curl -u 'sam:[secret]' host"
+        assert masked("\\\"password\\\":\\\"$value\\\"") == "\\\"password\\\":\\\"[secret]\\\""
+    }
+    assert masked("pwd=~") == "pwd=~"
+    let key = "${"cow".repeat(3)}7"
+    assert masked("Server=warehouse;User Id=sam;Pwd=$key;Port=8080") == "Server=warehouse;User Id=sam;Pwd=[secret];Port=8080"
+    assert masked("password=\"blue\\\"${"42"} fish\" end") == "password=\"[secret]\" end"
+}
+
+test "more provider keys are masked with or without a name" {
+    let body = "giraffe${"B9d".repeat(12)}"
+    for p in ["sb_secret_", "glrt-", "xoxs-", "xoxc-", "xoxd-", "sntryu_", "shpca_", "shpss_"] {
+        assert masked("use $p$body here") == "use [secret] here"
+    }
+    let jwt = "eyJ${"Ab".repeat(9)}.eyJ${"Cd".repeat(11)}.${"Z2".repeat(16)}"
+    assert masked("signed $jwt here") == "signed [secret] here"
+}
+
+test "identifiers, filenames, references and ordinary encodings stay searchable" {
+    for s in [
+        "commit ${"8b49c".repeat(8)}", "SESSION_ID=01234567-89ab-4def-8fff-0123456789ab",
+        "sha256:${"567a".repeat(16)}", "integrity sha512-${"qPr2+34/".repeat(10)}==",
+        "payload eyJ${"hIjoiYWJj".repeat(3)}In0=", "sk-learn-quick-start-example.txt", "sk-SK.translation.resources.json",
+        "Basic authentication explained", "Authorization: Basic $$BASIC_AUTH", "Authorization: Bearer [secret]",
+        "Bearer authentication", "password = \"$$ENV_PASSWORD\"", "token = process.env.API_KEY", "PASSWORD = getPassword(user1)",
+        "PWD=/home/sam/demo", "pwd=/tmp/build423", "token: string", "token_type=bearer", "signal=1234"
+    ] { std.test.assert_msg(masked(s) == s, s) }
+}
+
+test "a cut does not detach a password or a header from the reason to mask it" {
+    let body = "melon${"water".repeat(4)}"
+    for item in ["Authorization: Basic $body", "password=\"$body $body\"", "--user 'sam:$body $body'", "https://example.org/?sig=$body"] {
+        let text = "${"walrus ".repeat(8)}$item ${"heron ".repeat(20)}"
+        for n in 1..text.len() - 1 {
+            for s in [kept(text, n, 0), kept(text, 0, n)] {
+                std.test.assert_msg(!s.contains("melon") && !s.contains("water"), "$item cut at $n gives $s")
+            }
+        }
+    }
+}
+
+test "a second masking leaves the same text, including the ends of private keys" {
+    let key = "-----BEGIN ${"PRIVATE"} KEY-----\n${"a3Ab".repeat(8)}\n-----END ${"PRIVATE"} KEY-----"
+    for s in [key, "Authorization: Basic [secret]", "password=\"[secret]\"", "https://a/?sig=[secret]&other=yes", "curl -u 'sam:[secret]'"] {
+        assert masked(masked(s)) == masked(s)
+    }
+}
+
+test "dates and code that builds a header are not credentials" {
+    for s in [
+        "date -u '+%Y-%m-%dT%H:%M:%SZ'", "date -u \"+%H:%M:%S UTC\"", "curl -u \"$$USER:$$PASSWORD\" host",
+        "Authorization: Basic authentication", "Authorization: Basic btoa(user)", "Authorization: Bearer your-token-here",
+        "Authorization: process.env.ACCESS_KEY", "Authorization: Bearer access_token=", "Bearer some-string-in-prose",
+        "password = \"Enter your password\"", "password = \"$$PASSWORD\"", "password=\"[secret]\"",
+        "PWD=/tmp/example4", "SIGNING_KEY=MY_SIGNING_KEY", "https://example.org/?sig=signature-goes-here"
+    ] { std.test.assert_msg(masked(s) == s, s) }
+}
+
+test "a telling line that begins in the middle of credentials cannot repeat the exposed end" {
+    let key = "Plover${"River".repeat(12)}"
+    for offset in [75u64, 92, 109, 125, 144, 149, 165] {
+        let line = "${".".repeat(offset)} Authorization: Basic $key error reading the header\n${"line\n".repeat(80)}"
+        let raw = std.bytes.Bytes.new()
+        put_result(std.bytes.of_str(line), mut raw)
+        let text = masked(raw.to_str()?)
+        assert !text.contains("Plover") && !text.contains("River")
+    }
+}
+
+test "a cut also guards a long quoted password and a long header with punctuation" {
+    for value in ["password=\"${"Peony ".repeat(35)}Larch\"", "Authorization: Basic ${"Pine/".repeat(44)}Spruce=="] {
+        let line = "$value ${"heron ".repeat(40)}"
+        for n in [125u64, 170, 208] {
+            for s in [kept(line, n, 0), kept(line, 0, line.len() - n)] {
+                assert !s.contains("Larch") && !s.contains("Spruce") && !s.contains("Peony") && !s.contains("Pine")
+            }
+        }
+    }
+}
+
+test "key fragments with a recognizable opening are masked and ordinary JSON is kept" {
+    let part = "eyJ${"hbGci"}${"Bp3x".repeat(6)}..."
+    let cut = "sk-${"proj-"}${"Zw2".repeat(6)}..."
+    for s in [part, cut] { assert masked(s) == "[secret]" }
+    let text = "eyJ${"zYW0i"}${"V3Jlbg".repeat(4)}"
+    assert masked(text) == text
+}
+
+test "registry credentials, service keys and quoted assignments are kept out" {
+    let value = "Finch${"C7b".repeat(9)}"
+    let registry = "//registry.example.org/:_auth="
+    assert masked("$registry$value") == "${registry}[secret]"
+    assert masked("\"auth\": \"$value\"") == "\"auth\": \"[secret]\""
+    assert masked("vcp_$value") == "[secret]"
+    let quoted = "fir7${" grove;"} and lime"
+    assert masked("CLIENT_SECRET=\"$quoted\"") == "CLIENT_SECRET=\"[secret]\""
+    assert masked("X-Api-Key: $value") == "X-Api-Key: [secret]"
+    for s in ["token=op://vault/item/field123", "auth: process.env.API_KEY", "const auth = createSessionProvider", "Bearer your-${"Token"}-goes-here"] {
+        assert masked(s) == s
+    }
+}
+
+test "link credentials are guarded even when a cut removes the beginning of the address" {
+    let key = "Moth${"9z".repeat(8)}"
+    for link in ["redis://:!$key@cache", "postgres://sam%40shop:$key@server"] {
+        let text = "${"word ".repeat(8)}$link ${"another ".repeat(16)}"
+        for n in 1..text.len() - 1 { assert !kept(text, 0, n).contains("Moth") }
+    }
+}
+
+test "a telling line that runs into the tail still contributes its words" {
+    let line = "${"ordinary\n".repeat(32)}failed to reach the ferry ${"river ".repeat(30)}"
+    let raw = std.bytes.Bytes.new()
+    put_result(std.bytes.of_str(line), mut raw)
+    assert raw.to_str()?.contains("failed to reach the ferry")
+}
+
+test "a key can stand in the user name even when a password follows it" {
+    let login = "ghp_${"Qa2".repeat(12)}"
+    for s in ["https://$login:x-oauth-basic@example.org", "curl -u $login:x-oauth-basic host"] {
+        assert masked(s).contains("[secret]") && !masked(s).contains(login)
+    }
+}
+
+test "setting names leave references, examples and commands intact" {
+    for s in [
+        "https://<user>:<password>@example.com", "https://[::1]:443/@me",
+        "curl -u \"$${USER:-sam}:$${PASS:-n/a}\" host", "date -u '+day:%H:%M'",
+        "Authorization: Bearer REDACTED-Access-Token", "token = \"count the first 12 entries\"",
+        "\"auth\": \"myAuthorizationClass\"", "\"token\": \"set -eu; echo 12345\"",
+        "client_secret = \"cat $$HOME/config-2 | head -1\""
+    ] { std.test.assert_msg(masked(s) == s, s) }
+}
+
+test "examples of syntax stay visible without exposing literal passwords" {
+    for s in [
+        "Bearer Fake-Access-Token-For-Docs", "Bearer /tmp/job51/files/readme.md",
+        "Bearer YOUR-AUTH-TOKEN-HERE", "password=\"$${RUNNER_PASSWORD}\"",
+        "DB_PASSWORD=\"$${FALLBACK:-local}\"", "DB_PASSWORD=\"op://vault/entry/field\""
+    ] { std.test.assert_msg(masked(s) == s, s) }
+    let digits = "${"73".repeat(5)}"
+    assert masked("password=\"$digits\"") == "password=\"[secret]\""
+    let phrase = "moss${" grove"}"
+    assert masked("passphrase='$phrase'") == "passphrase='[secret]'"
+}

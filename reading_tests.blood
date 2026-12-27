@@ -465,3 +465,14 @@ test "a compressed line longer than MAX_LINE is skipped instead of indexed" {
         assert h.finds("marmot")? && h.finds("osprey")? && !h.finds("hugeword")?
     }? }
 }
+
+test "a tool field is masked before the name is dropped" {
+    provide { Real } { at_home { mut h =>
+        let key = "Ba${"byWren".repeat(5)}"
+        let input = "{\"password\":\"heron ${"flying"} west\", \"headers\":{\"Authorization\":\"Basic $key\", \"X-Api-Key\":\"$key\", \"Accept\":\"application/json\"}}"
+        put(h.file(), "${said("send a message")}${used("Send", input)}")?
+        let out = h.run(["show", "a", "2"])?
+        assert out.contains("application/json") && out.count("[secret]") == 3
+        assert !h.finds("flying")? && !h.finds(key)?
+    }? }
+}

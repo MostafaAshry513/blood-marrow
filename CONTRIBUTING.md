@@ -46,6 +46,6 @@ A change to what is read, kept or masked needs a test. If you change how the ind
 - If the files are laid out as before, there is nothing more to do.
 - If the layout of the catalog or the segments changes, first copy the code that reads the old one into `upgrade.blood`, and use it in `old_catalog` and `old_texts` for that number.
 
-`tests/format-6` and `tests/format-7` are small indexes of made-up sessions, and the tests check that every later version can still search them. When you raise the number, add one of the new format next to them. Never change one that is there.
+`tests/format-6`, `tests/format-7` and `tests/format-8` are small indexes of made-up sessions, and the tests check that every later version can still search them. When you raise the number, add one of the new format next to them. Never change one that is there.
 
 To add an agent, you need to know where it keeps its transcripts and what one line looks like. Put a made-up example of each kind of line in the issue.

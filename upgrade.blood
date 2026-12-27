@@ -6,7 +6,7 @@
 namespace marrow
 
 /// The formats that can be carried over. Each needs an `old_catalog` and `old_texts` that read it.
-const CARRIED: Vec<u64> = [6]
+const CARRIED: Vec<u64> = [6, 7]
 
 /// Whose index is in the folder: one to use as it is, one to carry over, or one that this version
 /// doesn't know.
@@ -49,8 +49,8 @@ pub fn waiting_indexes(home: str) -> Vec<str> needs { std.sys.Fs } fails { std.s
 
 /// The catalog of the older index in `dir`.
 priv fn old_catalog(dir: str) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    // Format 6 is laid out like the present one and lacks only the searches of the past, which stand
-    // nowhere but in the transcripts. When the layout changes, its reader moves here.
+    // Formats 6 and 7 use the same layout. Format 6 lacks past searches and both used older
+    // masking rules. When the layout changes, their reader moves here.
     catalog_in(std.sys.Fs.read_text("$dir/catalog")?)
 }
 
@@ -80,7 +80,7 @@ priv fn has_extra_files(dir: str, old: Catalog) -> bool needs { std.sys.Fs } fai
 /// Checks one older segment and, when `copy` is true, adds its texts to `w` under the sources `to` gives.
 /// Returns false when the segment is missing, damaged, or refers to a source absent from `to`; one that
 /// can't be read right now fails instead so the next run retries.
-priv fn old_texts(path: str, size: u64, to: Vec<Option<u64>>, copy: bool, mut w: Writer) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
+priv fn old_texts(path: str, size: u64, to: Vec<Option<u64>>, copy: bool, mut sources: Vec<Source>, mut w: Writer) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Damaged } {
     if !(entry_kind(path)? is .Some(.File)) { return false }
     let s = try { Segment.open(path)? } catch {
         std.Malformed { .. } => return false,
@@ -93,11 +93,21 @@ priv fn old_texts(path: str, size: u64, to: Vec<Option<u64>>, copy: bool, mut w:
     let ok = for f in v.files() { if f.to_u64() >= to.len() { break false } } else { true }
     if !copy { return ok }
     let u = Unpacked.new()
+    let clean = std.bytes.Bytes.new()
     for i in 0..s.count() {
         let d = v.doc(i)
         if d.file < to.len() && to[d.file] is .Some(at) {
             s.unpack(0, i, mut u)?
-            w.add(at, d.line, d.at, d.role, d.began, u.text(i))
+            // Apply the current rules before making both the stored text and the list of words.
+            clean.clear()
+            put_masked(u.text(i), mut clean)
+            w.add(at, d.line, d.at, d.role, d.began, clean)
+            // The catalog may have cut a key in two. Match the old preview and make it again
+            // from the complete masked request, even when segments are read out of order.
+            if (d.role == 'm' || d.role == 'b') && sources[at].first.ends_with("...") &&
+                !(std.bytes.cmp(u.text(i), clean) is .Equal) && sources[at].first == first_request(u.text(i)) {
+                sources[at].first = first_request(clean)
+            }
         }
     }
     ok
@@ -114,6 +124,7 @@ pub fn carry(mut c: Catalog, home: str, dir: str) -> Carried needs { std.sys.Fs,
     let have: Map<str, u64> = Map.new()
     for i in 0..c.sources.len() { if !c.sources[i].dead { have.insert(key_in(c.sources[i]), i) } }
     let to: Vec<Option<u64>> = []
+    let start = c.sources.len()
     for s in old.sources {
         let known = have.lookup(key_in(s))
         let lacks = match known { .Some(i) => c.sources[i].fault && c.sources[i].said < s.said, .None => true }
@@ -122,6 +133,7 @@ pub fn carry(mut c: Catalog, home: str, dir: str) -> Carried needs { std.sys.Fs,
             continue
         }
         let kept = s.clone()
+        kept.title = masked(s.title)
         if known is .Some(i) {
             c.sources[i].dead = true
             kept.fault = true
@@ -135,11 +147,12 @@ pub fn carry(mut c: Catalog, home: str, dir: str) -> Carried needs { std.sys.Fs,
     let tag = if copy { let t = "${c.next}f"; c.next += 1; t } else { "" }
     for p in old.parts {
         let had = w.count
-        if !old_texts("$dir/$SEGMENTS/${p.name}", p.size, to, copy, mut w)? { sum.left = dir.clone() }
+        if !old_texts("$dir/$SEGMENTS/${p.name}", p.size, to, copy, mut c.sources, mut w)? { sum.left = dir.clone() }
         sum.texts += w.count - had
         if copy && w.text >= SEGMENT_TEXT { cut(mut w, mut c.parts, home, tag)? }
     }
     if copy {
+        for i in start..c.sources.len() { c.sources[i].first = masked(c.sources[i].first) }
         cut(mut w, mut c.parts, home, tag)?
         publish(mut c, home)?
     }

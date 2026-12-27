@@ -111,13 +111,19 @@ const NAME_BEFORE: u64 = 120
 /// The secret that ends after `at` while it, or the name that tells it is one, begins before.
 priv fn secret_over(d: [u8], at: u64) -> Option<Word> {
     if at == 0 || at >= d.len() { return .None }
-    let i = floor_cut(d, at - std.num.min(at, NAME_BEFORE))
-    while i > 0 && is_key_byte(d[i]) && is_key_byte(d[i - 1]) && at - i < LONGEST_KEY { i -= 1 }
-    while i < at {
+    // A quoted argument can contain spaces. A header can have slashes and plus signs.
+    let i = at
+    while i > 0 && at - i < LONGEST_KEY + NAME_BEFORE && d[i - 1] != '\n' && d[i - 1] != '\r' { i -= 1 }
+    i = floor_cut(d, std.num.min(i, at - std.num.min(at, NAME_BEFORE)))
+    // The first word kept can owe its meaning to the previous byte, as in ?sig= or &sig=.
+    while i <= at {
         if !is_key_byte(d[i]) { i += 1; continue }
         let from = i
         while i < d.len() && is_key_byte(d[i]) { i += 1 }
-        if secret_in(d, from, i) is .Some(x) { if x.end > at { return .Some(x) } }
+        if secret_in(d, from, i) is .Some(x) {
+            if x.end > at { return .Some(x) }
+            i = std.num.max(i, x.end)
+        }
     }
     .None
 }
@@ -180,20 +186,23 @@ priv fn is_key_byte(b: u8) -> bool {
 
 /// Openings of access keys, and whether only letters and digits may follow. That tells `npm_` keys
 /// from settings such as `npm_config_registry`.
-const OPENINGS: [(str, bool); 46] = [
+const OPENINGS: [(str, bool); 54] = [
     ("sk-", false), ("sk_live_", true), ("sk_test_", true), ("rk_live_", true), ("rk_test_", true), ("whsec_", false),
     ("ghp_", true), ("gho_", true), ("ghu_", true), ("ghs_", false), ("ghr_", true), ("github_pat_", false), ("glpat-", false),
     ("xoxb-", false), ("xoxp-", false), ("xoxa-", false), ("xoxr-", false), ("xoxe-", false), ("xoxe.", false), ("xapp-", false),
-    ("AKIA", true), ("ASIA", true), ("AIza", false), ("ya29.", false), ("GOCSPX-", false), ("eyJ", false),
+    ("AKIA", true), ("ASIA", true), ("AIza", false), ("ya29.", false), ("GOCSPX-", false),
     ("lin_api_", true), ("npm_", true), ("pypi-", false), ("hf_", true), ("SG.", false), ("dop_v1_", true), ("dckr_pat_", false),
     ("shpat_", true), ("sntrys_", false), ("sbp_", true), ("figd_", false), ("ATATT", false), ("tskey-", false), ("pplx-", true),
-    ("gsk_", true), ("xai-", true), ("r8_", true), ("AGE-SECRET-KEY-", true), ("rnd_", true), ("ops_", true)
+    ("gsk_", true), ("xai-", true), ("r8_", true), ("AGE-SECRET-KEY-", true), ("rnd_", true), ("ops_", true),
+    ("sb_secret_", false), ("glrt-", false), ("xoxs-", false), ("xoxc-", false), ("xoxd-", false),
+    ("sntryu_", false), ("shpca_", true), ("shpss_", true), ("vcp_", true)
 ]
 
 /// Endings of names whose value is a secret, in small letters.
-const SECRET_NAMES: [str; 21] = [
+const SECRET_NAMES: [str; 25] = [
     "password", "passwd", "passphrase", "pgpassword", "secret", "secret_key", "secretkey", "client_secret", "token", "authtoken",
-    "api_key", "apikey", "api-key", "access_key", "accesskey", "secretaccesskey", "accountkey", "private_key", "privatekey", "encryption_key", "auth_key"
+    "api_key", "apikey", "api-key", "access_key", "accesskey", "secretaccesskey", "accountkey", "private_key", "privatekey", "encryption_key", "auth_key",
+    "private-key", "access-key", "subscription-key", "signing_key"
 ]
 
 pub const MASK: str = "[secret]"
@@ -202,8 +211,24 @@ pub const MASK: str = "[secret]"
 /// when none opens there.
 priv fn key_at(d: [u8], from: u64, end: u64) -> u64 {
     if end - from < 20 { return from }
+    // Many base64 encodings of ordinary JSON start with eyJ. A signed token has three parts.
+    // A header that begins with alg, typ or kid can also survive on its own in a log.
+    if d[from] == 'e' && starts_at(d, from, "eyJ") {
+        if starts_at(d, from, "eyJhbGci") || starts_at(d, from, "eyJ0eXAi") || starts_at(d, from, "eyJraWQi") { return end }
+        let a = std.bytes.find_byte(d, from, end, '.')
+        if a + 2 >= end { return from }
+        let b = std.bytes.find_byte(d, a + 1, end, '.')
+        return if b > a + 1 && b + 1 < end { end } else { from }
+    }
     for (p, plain) in OPENINGS {
         if d[from] != p.byte(0) || !starts_at(d, from, p) { continue }
+        // A language tag or a file name, as in sk-SK.messages.json.
+        if p == "sk-" {
+            if starts_at(d, from, "sk-ant-") || starts_at(d, from, "sk-proj-") || starts_at(d, from, "sk-or-") { return end }
+            let stop = std.bytes.find_byte(d, from, end, '.')
+            if stop + 1 < end && d[stop + 1] != '.' && !credential(d[from + 3..stop]) { return from }
+            return if stop - from >= 20 { stop } else { from }
+        }
         if !plain { return end }
         let i = from + p.len()
         while i < end && is_alnum(d[i]) { i += 1 }
@@ -230,40 +255,150 @@ priv fn value_end(d: [u8], from: u64) -> u64 {
     i
 }
 
-/// Whether `v`, given to a secret name, is a secret itself and not code or a reference to one. In
-/// capitals, as in an environment file, any plain word counts; elsewhere it needs a letter and a digit.
-priv fn is_secret_value(v: [u8], capitals: bool) -> bool {
-    if v.len() < 6 || v[0] == '$' || v[0] == '%' || v[0] == '{' || v[0] == '[' || v[0] == '*' { return false }
-    let (letters, digits) = (false, false)
-    for b in v {
-        if b == '(' || b == '{' || b == '[' || b == '$' { return false }
-        if b >= '0' && b <= '9' { digits = true } else if is_alnum(b) { letters = true }
+priv fn same_name(d: [u8], name: str) -> bool {
+    d.len() == name.len() && find_fold(d, std.bytes.of_str(name)) == 0
+}
+
+priv fn ends_in(name: [u8], word: str) -> bool {
+    name.len() >= word.len() && same_name(name[name.len() - word.len()..name.len()], word)
+}
+
+priv fn space_after(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && (d[i] == ' ' || d[i] == '\t') { i += 1 }
+    i
+}
+
+/// A single setting or argument. Quoted ones may contain spaces, punctuation and escaped quotes.
+/// JSON in a shell command may have a backslash before both quotes.
+priv fn argument(d: [u8], at: u64) -> Word {
+    let escaped = starts_at(d, at, "\\\"")
+    let quote = if escaped { at + 1 } else { at }
+    if quote == d.len() || (d[quote] != '"' && d[quote] != '\'') {
+        return Word { from: at, end: value_end(d, at) }
     }
-    letters && (digits || capitals)
+    let i = quote + 1
+    while i < d.len() && d[i] != '\n' && d[i] != '\r' && i - quote <= LONGEST_KEY {
+        if escaped && starts_at(d, i, "\\\"") || !escaped && d[i] == d[quote] { break }
+        if d[i] == '\\' && i + 1 < d.len() { i += 1 }
+        i += 1
+    }
+    Word { from: quote + 1, end: i }
+}
+
+/// The value in `NAME=value`, `"name": "value"` or `--name value`.
+priv fn value_of(d: [u8], end: u64, flag: bool) -> Option<Word> {
+    let i = end
+    if starts_at(d, i, "\\\"") { i += 2 }
+    else if i < d.len() && (d[i] == '"' || d[i] == '\'') { i += 1 }
+    i = space_after(d, i)
+    if i < d.len() && (d[i] == '=' || d[i] == ':') { i = space_after(d, i + 1) }
+    else if !flag || i == end { return .None }
+    if i >= d.len() { return .None }
+    let v = argument(d, i)
+    if v.end > v.from { .Some(v) } else { .None }
+}
+
+/// A token after an explicit credential name. Ignore references, example labels and expressions.
+/// Padding can only come at the end.
+priv fn credential(v: [u8]) -> bool {
+    if v.len() < 8 || v[0] == '%' || starts_at(v, 0, "process.env.") { return false }
+    let (lower, upper, digit, padding, plain) = (false, false, false, false, true)
+    for b in v {
+        if b == '=' { padding = true; continue }
+        if padding { return false }
+        if b >= 'a' && b <= 'z' { lower = true }
+        else if b >= 'A' && b <= 'Z' { upper = true }
+        else if b >= '0' && b <= '9' { digit = true }
+        else if b == '_' || b == '-' || b == '.' || b == '+' || b == '/' || b == '~' || b == '%' { plain = false }
+        else { return false }
+    }
+    if v[0] == '/' && !padding && !upper { return false }
+    if digit { return true }
+    if !plain {
+        for p in ["your", "fake", "example", "dummy", "redacted", "placeholder"] {
+            if v.len() > p.len() && (v[p.len()] == '-' || v[p.len()] == '_') && same_name(v[0..p.len()], p) { return false }
+        }
+    }
+    lower && upper && v.len() >= 12 || plain && v.len() >= 20
+}
+
+priv fn authorization(name: [u8]) -> bool {
+    same_name(name, "authorization") || same_name(name, "proxy-authorization")
+}
+
+/// Docker uses auth, npm uses _auth. The value is a base64 user and password.
+priv fn registry_auth(name: [u8]) -> bool { same_name(name, "auth") || same_name(name, "_auth") }
+
+priv fn encoded_login(v: [u8]) -> bool {
+    if v.len() < 8 || !credential(v) { return false }
+    for b in v { if !is_alnum(b) && b != '+' && b != '/' && b != '=' { return false } }
+    true
+}
+
+/// Keep the scheme visible. Basic and token have ordinary meanings outside this header.
+priv fn header_value(v: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i < v.len() && is_alnum(v[i]) { i += 1 }
+    let from = space_after(v, i)
+    let key = v[from..v.len()]
+    if from > i && same_name(v[0..i], "basic") && encoded_login(key) { return .Some(from) }
+    if from > i && key.len() >= 16 && credential(key) {
+        for scheme in ["bearer", "token", "apikey", "bot", "key"] {
+            if same_name(v[0..i], scheme) { return .Some(from) }
+        }
+    }
+    .None
+}
+
+/// Whether `v` looks like a literal. Names in capitals are common in environment files. A quoted
+/// password can contain punctuation or be made up of several words.
+priv fn is_secret_value(name: [u8], v: [u8], quoted: bool) -> bool {
+    if v.len() < 6 || v[0] == '$' || v[0] == '%' || v[0] == '{' || v[0] == '*' || v[0] == '<' { return false }
+    if starts_at(v, 0, "op://") || starts_at(v, 0, "process.env.") { return false }
+    if registry_auth(name) {
+        if v.len() < 20 || v.len() % 4 != 0 || !encoded_login(v) { return false }
+        for b in v { if b == '=' || b >= '0' && b <= '9' { return true } }
+        return false
+    }
+    if ends_in(name, "signing_key") { return v.len() >= 16 && credential(v) }
+    if (same_name(name, "x-api-key") || same_name(name, "api-key") || same_name(name, "x-auth-token")) && credential(v) { return true }
+    let password = quoted && password_name(name)
+    if v[0] == '[' { return password && v.len() > MASK.len() && starts_at(v, 0, MASK) }
+    let capitals = name[name.len() - 1] >= 'A' && name[name.len() - 1] <= 'Z'
+    let (letters, digits, marks) = (false, false, false)
+    for b in v {
+        if !password && (b == '(' || b == '{' || b == '[' || b == '$') { return false }
+        if b <= ' ' && (!quoted || !phrase_name(name)) { return false }
+        if b >= '0' && b <= '9' { digits = true } else if is_alnum(b) { letters = true }
+        else if !is_key_byte(b) { marks = true }
+    }
+    password && digits || letters && (digits || capitals || password && marks && find_fold(v, std.bytes.of_str("password")) == v.len())
+}
+
+priv fn password_name(name: [u8]) -> bool {
+    ends_in(name, "password") || ends_in(name, "passwd") || ends_in(name, "passphrase")
+}
+
+/// A key is a single word even in quotes. Taking a whole sentence would lose code and tool output.
+priv fn phrase_name(name: [u8]) -> bool {
+    password_name(name) || ends_in(name, "client_secret") || ends_in(name, "clientsecret") || same_name(name, "pwd")
 }
 
 /// Whether `v` is a secret that a tool was given under `name`, as in `{"password": "..."}`.
 pub fn is_secret_field(name: [u8], v: [u8]) -> bool {
-    is_secret_name(name) && value_end(v, 0) == v.len() && is_secret_value(v, name[name.len() - 1] >= 'A' && name[name.len() - 1] <= 'Z')
-}
-
-/// The value given to the name that ends at `end`, as in `NAME=value` or `"name": "value"`.
-priv fn value_of(d: [u8], end: u64) -> Option<Word> {
-    let i = end
-    let quotes: u64 = 0
-    while i < d.len() && quotes < 2 && (d[i] == '"' || d[i] == '\'' || d[i] == '\\') { i += 1; quotes += 1 }
-    while i < d.len() && d[i] == ' ' { i += 1 }
-    if i >= d.len() || (d[i] != '=' && d[i] != ':') { return .None }
-    i += 1
-    while i < d.len() && d[i] == ' ' { i += 1 }
-    while i < d.len() && (d[i] == '"' || d[i] == '\'' || (d[i] == '\\' && i + 1 < d.len() && d[i + 1] == '"')) { i += 1 }
-    let stop = value_end(d, i)
-    if stop > i { .Some(Word { from: i, end: stop }) } else { .None }
+    if authorization(name) { return header_value(v) is .Some(_) }
+    (is_secret_name(name) || registry_auth(name)) && is_secret_value(name, v, true)
 }
 
 priv fn is_private_mark(d: [u8], at: u64) -> bool {
     let end = std.num.min(d.len(), at + 60)
     find_fold(d[at..end], std.bytes.of_str("private key")) < end - at
+}
+
+/// In a login, a service key can be the user name itself.
+priv fn login_secret(d: [u8], user: u64, colon: u64, end: u64) -> Word {
+    Word { from: if key_at(d, user, colon) > user { user } else { colon + 1 }, end }
 }
 
 /// The part to mask in what starts with the run of key characters `from..end`, if any.
@@ -291,42 +426,77 @@ priv fn secret_in(d: [u8], from: u64, end: u64) -> Option<Word> {
         while i > 0 && (is_key_byte(d[i - 1]) || d[i - 1] == '\n' || d[i - 1] == '+' || d[i - 1] == '/' || d[i - 1] == '=') { i -= 1 }
         return .Some(Word { from: i, end: from })
     }
-    if from >= 3 && d[from - 1] == '/' && d[from - 2] == '/' && d[from - 3] == ':' || from >= 4 && d[from - 1] == ':' && d[from - 2] == '/' && d[from - 3] == '/' {
-        // A password in an address: `scheme://name:password@host`.
-        let i = from
-        let colon = if d[from - 1] == ':' { from } else { 0 }
-        while i < d.len() && i - from < 300 && d[i] > ' ' && d[i] != '/' && d[i] != '"' && d[i] != '\'' && d[i] != '@' {
+    if end < d.len() && d[end] == ':' && starts_at(d, end, "://") {
+        // Start at the scheme so a cut in :// also sees the password, even with no user name.
+        let i = end + 3
+        let colon: u64 = 0
+        while i < d.len() && i - end < LONGEST_KEY && d[i] > ' ' && d[i] != '/' && d[i] != '"' && d[i] != '\'' && d[i] != '@' && d[i] != '?' && d[i] != '#' {
+            if d[i] == '<' || d[i] == '[' || d[i] == '{' { break }
             if d[i] == ':' && colon == 0 { colon = i + 1 }
             i += 1
         }
-        if i < d.len() && d[i] == '@' && colon > 0 && i > colon && d[colon] != '$' && d[colon] != '{' { return .Some(Word { from: colon, end: i }) }
+        if i < d.len() && d[i] == '@' && colon > 0 && i > colon && d[colon] != '$' && d[colon] != '{' {
+            return .Some(login_secret(d, end + 3, colon - 1, i))
+        }
     }
     if end >= d.len() { return .None }
-    if d[end] == ' ' && (find_fold(d[from..end], std.bytes.of_str("bearer")) == 0 && end - from == 6) {
-        let stop = value_end(d, end + 1)
-        return if stop - end > 16 && is_secret_value(d[end + 1..stop], false) { .Some(Word { from: end + 1, end: stop }) } else { .None }
+    let name = d[from..end]
+    let blank = d[end] == ' ' || d[end] == '\t'
+    if blank && same_name(name, "bearer") {
+        let at = space_after(d, end)
+        let stop = value_end(d, at)
+        return if stop - at >= 16 && credential(d[at..stop]) { .Some(Word { from: at, end: stop }) } else { .None }
     }
-    if d[end] == ' ' && (starts_at(d, from, "-u ") || starts_at(d, from, "--user ")) {
-        let stop = value_end(d, end + 1)
-        let colon = std.bytes.find_byte(d, end + 1, stop, ':')
-        return if colon + 4 < stop && d[colon + 1] != '$' && d[colon + 1] != '/' { .Some(Word { from: colon + 1, end: stop }) } else { .None }
+    if blank && (starts_at(d, from, "-u") && name.len() == 2 || starts_at(d, from, "--user") && name.len() == 6) {
+        let arg = argument(d, space_after(d, end))
+        let colon = std.bytes.find_byte(d, arg.from, arg.end, ':')
+        // `date -u '+%H:%M:%S'` also has a colon.
+        if colon + 4 >= arg.end || d[colon + 1] == '$' || d[colon + 1] == '/' { return .None }
+        if d[arg.from] == '+' && std.bytes.find_byte(d, arg.from, arg.end, '%') < arg.end { return .None }
+        for b in d[arg.from..colon] { if b == '{' || b <= ' ' || b == '/' { return .None } }
+        return .Some(login_secret(d, arg.from, colon, arg.end))
     }
-    // The address of a Slack webhook, which anyone who has it can post to.
+    // The address of a webhook, which anyone who has it can post to.
     if d[end] == '/' && starts_at(d, from, "hooks.slack.com/services/") { return .Some(Word { from: from + 25, end: value_end(d, from + 25) }) }
+    if d[end] == '/' && (starts_at(d, from, "discord.com/api/webhooks/") || starts_at(d, from, "discordapp.com/api/webhooks/")) {
+        let i = end + "/api/webhooks/".len()
+        let id = i
+        while i < d.len() && d[i] >= '0' && d[i] <= '9' { i += 1 }
+        if i > id && i < d.len() && d[i] == '/' {
+            let at = i + 1
+            i = at
+            while i < d.len() && is_key_byte(d[i]) { i += 1 }
+            if i - at >= 20 { return .Some(Word { from: at, end: i }) }
+        }
+    }
     // The token of a Telegram bot: its number, a colon, and a key that begins with AA.
     if d[end] == ':' && end - from >= 8 && end - from <= 10 && starts_at(d, end + 1, "AA") && value_end(d, end + 1) - end > 30 { return .Some(Word { from: end + 1, end: value_end(d, end + 1) }) }
-    if d[end] != '=' && d[end] != ':' && d[end] != '"' && d[end] != '\'' && d[end] != ' ' && d[end] != '\\' { return .None }
+    if d[end] != '=' && d[end] != ':' && d[end] != '"' && d[end] != '\'' && !blank && d[end] != '\\' { return .None }
     // Most words are followed by a space, and only a setting has a mark after it.
-    if d[end] == ' ' && d[from] != '-' && (end + 1 >= d.len() || (d[end + 1] != '=' && d[end + 1] != ':')) { return .None }
-    if end - from < 5 || end - from > 80 || !is_secret_name(d[from..end]) { return .None }
-    let .Some(v) = value_of(d, end) else {
-        // `--password value`
-        if d[from] != '-' || d[end] != ' ' { return .None }
-        let stop = value_end(d, end + 1)
-        return if is_secret_value(d[end + 1..stop], false) { .Some(Word { from: end + 1, end: stop }) } else { .None }
+    if blank && d[from] != '-' {
+        let i = space_after(d, end)
+        if i >= d.len() || (d[i] != '=' && d[i] != ':') { return .None }
     }
-    let capitals = d[end - 1] >= 'A' && d[end - 1] <= 'Z'
-    if is_secret_value(d[v.from..v.end], capitals) && !starts_at(d, v.from, MASK) { .Some(v) } else { .None }
+    if name.len() < 3 || name.len() > 80 { return .None }
+    // Signed download links. The same words outside a query can be code or checksums.
+    if d[end] == '=' && from > 0 && (d[from - 1] == '?' || d[from - 1] == '&')
+        && (same_name(name, "sig") || same_name(name, "x-amz-signature") || same_name(name, "x-goog-signature")) {
+        let stop = value_end(d, end + 1)
+        if stop - end > 16 && credential(d[end + 1..stop]) { return .Some(Word { from: end + 1, end: stop }) }
+    }
+    let header = authorization(name)
+    let pwd = same_name(name, "pwd") && from > 0 && d[from - 1] == ';'
+    if !header && !pwd && !registry_auth(name) && !is_secret_name(name) { return .None }
+    let .Some(v) = value_of(d, end, d[from] == '-') else { return .None }
+    let quoted = d[v.from - 1] == '"' || d[v.from - 1] == '\''
+    if header {
+        // Without quotes the first word can be just the scheme.
+        let end_of_header = if quoted { v.end } else { value_end(d, space_after(d, v.end)) }
+        let .Some(skip) = header_value(d[v.from..end_of_header]) else { return .None }
+        return .Some(Word { from: v.from + skip, end: end_of_header })
+    }
+    let stop = if quoted && !phrase_name(name) { std.num.min(v.end, value_end(d, v.from)) } else { v.end }
+    if is_secret_value(name, d[v.from..stop], quoted) { .Some(Word { from: v.from, end: stop }) } else { .None }
 }
 
 /// Appends `d` with what looks like an access key, a password or a private key replaced by `[secret]`.
@@ -341,7 +511,7 @@ pub fn put_masked(d: [u8], mut out: std.bytes.Bytes) {
         let from = i
         while i < d.len() && is_key_byte(d[i]) { i += 1 }
         if secret_in(d, from, i) is .Some(x) {
-            if x.from < kept { continue }
+            if x.from < kept || x.end <= x.from { continue }
             out.push_bytes(d[kept..x.from])
             out.push_str(MASK)
             kept = x.end
@@ -370,14 +540,18 @@ pub fn put_result(d: [u8], mut out: std.bytes.Bytes) {
     out.push_u64(d.len())
     out.push_str(" bytes]\n")
     let left = TELLING_LINES
-    let from = head
+    // When the head ends before a value, a telling line must not repeat that value without its name.
+    let from = clear_cut(d, head, true)
     let stop = if tail - head > TELLING_WITHIN { head + TELLING_WITHIN } else { tail }
     while from < stop && left > 0 {
         let nl = std.bytes.find_byte(d, from, stop, '\n')
         if nl - from <= 300 {
             for w in TELLING {
                 if find_fold(d[from..nl], w) < nl - from {
-                    put_flat(d[from..from + clear_cut(d[from..nl], 200, false)], 200, mut out)
+                    // A line can run past the part that is looked through. Check the original
+                    // text at the cut so that even a partial password is recognized.
+                    let end = clear_cut(d, std.num.min(nl, from + 200), false)
+                    put_flat(d[from..std.num.max(from, end)], 200, mut out)
                     out.push_byte('\n')
                     left -= 1
                     break
