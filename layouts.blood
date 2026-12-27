@@ -1,0 +1,171 @@
+/// Credentials written across fields or in notes, shell commands and calls.
+namespace marrow
+
+/// In ordinary prose, require more evidence than a nearby word like "password".
+fn mixed_password(v: [u8]) -> bool {
+    if v.len() < 8 || v.len() > 128 || starts_at(v, 0, MASK) { return false }
+    if starts_at(v, 0, "process.env.") || starts_at(v, 0, "op://") || v[0] == '$' || v[0] == '%' || v[0] == '/' { return false }
+    let (digit, lower, upper) = (false, false, false)
+    for b in v {
+        if b <= ' ' || b == '\\' || b == '/' || b == '(' || b == '[' || b == '=' { return false }
+        if b >= '0' && b <= '9' { digit = true }
+        else if b >= 'a' && b <= 'z' { lower = true }
+        else if b >= 'A' && b <= 'Z' { upper = true }
+    }
+    lower && upper && digit
+}
+
+priv fn line_after(d: [u8], at: u64) -> u64 {
+    let i = space_after(d, at)
+    if i < d.len() && d[i] == '\r' { i += 1 }
+    if i < d.len() && d[i] == '\n' { i += 1 }
+    space_after(d, i)
+}
+
+/// Passwords written as a code span, in bold, in a table or on the following line.
+priv fn written_password(d: [u8], end: u64) -> Option<Word> {
+    let i = space_after(d, end)
+    if starts_at(d, i, "**") { i = space_after(d, i + 2) }
+    if starts_at(d, i, "is ") { i = space_after(d, i + 3) }
+    if i < d.len() && (d[i] == ':' || d[i] == '=') {
+        i = space_after(d, i + 1)
+        if starts_at(d, i, "** ") { i = space_after(d, i + 2) }
+    }
+    let separate = i < d.len() && (d[i] == '|' || d[i] == '\n' || d[i] == '\r')
+    if separate { i = if d[i] == '|' { space_after(d, i + 1) } else { line_after(d, i) } }
+    let mark = if starts_at(d, i, "**") { "**" } else if starts_at(d, i, "`") { "`" } else { "" }
+    if !separate && mark.len() == 0 { return .None }
+    let a = if mark.len() == 0 { argument(d, i) } else {
+        let from = i + mark.len()
+        let j = from
+        while j < d.len() && j - from < LONGEST_KEY && d[j] != '\r' && d[j] != '\n' && !starts_at(d, j, mark) { j += 1 }
+        if !starts_at(d, j, mark) { return .None }
+        Word { from, end: j }
+    }
+    let v = d[a.from..a.end]
+    if !mixed_password(v) || !is_secret_value(std.bytes.of_str("password"), v, true) { return .None }
+    .Some(a)
+}
+
+priv fn setting_arg(d: [u8], name: [u8], at: u64) -> Option<Word> {
+    let .Some(a) = literal_arg(d, at) else { return .None }
+    let value = d[a.from..a.end]
+    if !is_secret_value(name, value, a.from != at) { return .None }
+    if !mixed_password(value) && !starts_at(value, 0, "base64:") {
+        if !strong_key(value) { return .None }
+        let lower = false
+        for b in value { if b >= 'a' && b <= 'z' { lower = true; break } }
+        if !lower { return .None }
+    }
+    .Some(a)
+}
+
+/// Read just one name and its adjacent value. Do not pair two different entries or follow
+/// a reference to a secret held elsewhere.
+priv fn name_value(d: [u8], at: u64, xml: bool) -> Option<Word> {
+    let field = argument(d, space_after(d, at))
+    let name = d[field.from..field.end]
+    if name.len() == 0 || name.len() > 80 || !is_secret_name(name) { return .None }
+    let after = after_arg(d, field)
+    let next = if xml { space_after(d, after) } else { line_after(d, after) }
+    if next == after || !starts_at(d, next, "value") { return .None }
+    let mark = space_after(d, next + 5)
+    if mark >= d.len() || d[mark] != (if xml { '=' } else { ':' }) { return .None }
+    let i = space_after(d, mark + 1)
+    if !xml && i < d.len() && (d[i] == '|' || d[i] == '>') {
+        i += 1
+        if i < d.len() && (d[i] == '-' || d[i] == '+') { i += 1 }
+        i = line_after(d, i)
+    }
+    setting_arg(d, name, i)
+}
+
+priv fn xml_value(d: [u8], name: [u8], start: u64) -> Option<Word> {
+    if !is_secret_name(name) { return .None }
+    let at = line_after(d, start)
+    let i = std.bytes.find_byte(d, at, std.num.min(d.len(), at + LONGEST_KEY), '<')
+    if !starts_at(d, i, "</") || i + name.len() + 2 >= d.len() || d[i + name.len() + 2] != '>' { return .None }
+    if !(std.bytes.cmp(d[i + 2..i + 2 + name.len()], name) is .Equal) { return .None }
+    while i > at && d[i - 1] <= ' ' { i -= 1 }
+    if is_secret_value(name, d[at..i], true) && (mixed_password(d[at..i]) || strong_key(d[at..i])) {
+        return .Some(Word { from: at, end: i })
+    }
+    .None
+}
+
+/// Commands that take NAME and VALUE as separate arguments, including fish's "set -gx".
+priv fn set_command(d: [u8], at: u64) -> Option<Word> {
+    let i = at
+    while i < d.len() && d[i] == '-' && i - at < 80 {
+        let end = value_end(d, i)
+        if end == i { return .None }
+        i = space_after(d, end)
+    }
+    let field = argument(d, i)
+    let name = d[field.from..field.end]
+    if name.len() == 0 || name.len() > 80 || !is_secret_name(name) { return .None }
+    let next = space_after(d, after_arg(d, field))
+    if next == after_arg(d, field) { return .None }
+    setting_arg(d, name, next)
+}
+
+/// Only take a quoted literal in the password position of a login call or a password field.
+priv fn login_call(d: [u8], name: [u8], start: u64) -> Option<Word> {
+    let pos = name.len()
+    while pos > 0 && name[pos - 1] != '.' { pos -= 1 }
+    let method = name[pos..name.len()]
+    let label = same_name(method, "getbylabel") || same_name(method, "get_by_label")
+    if !label && !same_name(method, "login") && !same_name(method, "signin") && !same_name(method, "sign_in") { return .None }
+    let first = argument(d, space_after(d, start))
+    let i = space_after(d, after_arg(d, first))
+    if label {
+        if !same_name(d[first.from..first.end], "password") || !starts_at(d, i, ").fill(") { return .None }
+        i = space_after(d, i + 7)
+    } else {
+        if i >= d.len() || d[i] != ',' { return .None }
+        i = space_after(d, i + 1)
+    }
+    let a = argument(d, i)
+    if a.from == i || !mixed_password(d[a.from..a.end]) || !is_secret_value(std.bytes.of_str("password"), d[a.from..a.end], true) { return .None }
+    .Some(a)
+}
+
+fn layout_secret(d: [u8], from: u64, end: u64) -> Option<Word> {
+    let name = d[from..end]
+    if name.len() < 3 || name.len() > 80 { return .None }
+    if d[end] == '(' { return login_call(d, name, end + 1) }
+    if d[end] == '>' && from > 0 && d[from - 1] == '<' { return xml_value(d, name, end + 1) }
+    if same_name(name, "password") { return written_password(d, end) }
+    if d[end] == ' ' || d[end] == '\t' {
+        if same_name(name, "set") || same_name(name, "export") || same_name(name, "setenv") {
+            return set_command(d, space_after(d, end))
+        }
+    }
+    if same_name(name, "name") || same_name(name, "key") {
+        let mark = space_after(d, end)
+        if mark < d.len() && (d[mark] == ':' || d[mark] == '=') { return name_value(d, mark + 1, d[mark] == '=') }
+    }
+    .None
+}
+
+/// Require a user option and a single intervening argument. A previous occurrence of
+/// -u elsewhere on the line is not enough to establish the meaning of -p.
+fn paired_user(d: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && at - i < COMMAND_CONTEXT {
+        i -= 1
+        let c = d[i]
+        if c == ';' || c == '|' || c == '&' || c == '\n' || c == '`' { break }
+        if c != '-' || i > 0 && d[i - 1] > ' ' { continue }
+        for flag in ["-u", "--user", "--username"] {
+            let end = i + flag.len()
+            if end >= at || !starts_at(d, i, flag) { continue }
+            let start = space_after(d, end)
+            if start == end || start >= at || d[start] == '-' { continue }
+            let user = argument(d, start)
+            if user.end > user.from && space_after(d, after_arg(d, user)) == at { return true }
+        }
+        break
+    }
+    false
+}

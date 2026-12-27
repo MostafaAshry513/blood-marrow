@@ -1,0 +1,178 @@
+/// The service, prefixes and values below are invented.
+namespace marrow
+
+test "keys from unknown services need a long mixed body" {
+    let body = "Zr7${"x5Bp".repeat(7)}C"
+    for p in ["leaf_", "lark-test-", "petal_a_b-", "w-", "forge_box_"] {
+        for tail in [body.clone(), "${body}_k8G", "JC3-y4Z_$body"] {
+            assert masked("keep $p$tail.") == "keep [secret]."
+        }
+    }
+    for s in ["resp_${"a4F3".repeat(12)}", "session_$body", "order_id_$body", "call_$body", "msg_$body", "evt_$body",
+        "leaf_${"Aw6".repeat(10)}x", "petal-${"abc".repeat(20)}", "cache-$body", "sha512-$body==",
+        "integrity hash_${"Kp9".repeat(18)}", "dir/leaf_$body", "leaf_$body.js", "https://example.org/w-$body",
+        "test ${"ordinary_input_".repeat(20)}", "a_${"B3".repeat(45)}", "x.y_$body", "CHECKSUM=map_$body"] {
+        std.test.assert_msg(masked(s) == s, "unexpected mask in a reference")
+    }
+}
+
+test "a known service prefix can also be the start of a function or class" {
+    for p in ["napi_", "csk-", "bb_live_", "npm_", "fw_", "tr_dev_", "ntn_"] {
+        for tail in ["make_some_functions_work", "check-current-visible-item", "applicationconfigurationstream"] {
+            let text = "$p$tail(example)"
+            assert masked(text) == text
+        }
+        let key = "h${"5B2g".repeat(7)}"
+        assert masked("$p$key") == MASK
+    }
+}
+
+test "a bracketed credential assignment keeps its syntax" {
+    let value = "Bramble${"Z5".repeat(4)}!"
+    for l in ["os.environ['SITE_TOKEN'] = ", "ENV[\"API_KEY\"]=", "process.env[ 'WORK_PASSWORD' ] = ",
+        "config[\\\"signing_secret\\\"] = ", "$$data[password] = "] {
+        assert masked("$l'$value';") == "$l'[secret]';"
+    }
+    for s in ["os.environ['API_KEY'] = os.getenv('ENVIRONMENT')", "a['public_key'] = 'abc123def4'", "user['password'] = $$PASSWORD"] {
+        assert masked(s) == s
+    }
+}
+
+test "a variable name followed by its own value in container configuration" {
+    let value = "K8${"Rye9".repeat(4)}"
+    for l in ["- name: DB_PASSWORD\n  value: ", "  name: \"SERVICE_SECRET\"\r\n  value: ",
+        "name: 'CLOUD_TOKEN'\n    value: ", "name: API_KEY\n  value: |-\n    ", "name: ACCESS_TOKEN\n  value: >\n    "] {
+        assert masked("$l$value\nnext: ok") == "${l}[secret]\nnext: ok"
+    }
+    for s in ["- name: BUILD_NUMBER\n  value: $value", "- name: PASSWORD\n- value: $value",
+        "- name: API_KEY\n  valueFrom: env\n  value: $value", "name: DB_PASSWORD\n  value: '$$PASSWORD'"] { assert masked(s) == s }
+}
+
+test "XML handles a password element and a named value in one tag" {
+    let key = "Tulip${"X8".repeat(3)}"
+    for name in ["password", "apiKey", "private_key", "dbPassword"] {
+        assert masked("<$name>$key</$name>") == "<$name>[secret]</$name>"
+        assert masked("<add key=\"$name\" value=\"$key\" />") == "<add key=\"$name\" value=\"[secret]\" />"
+        assert masked("<setting name='$name' value='$key'/>") == "<setting name='$name' value='[secret]'/>"
+    }
+    for s in ["<password>$$PASSWORD</password>", "<add key='url' value='$key'/>", "<password>details go here</other>"] { assert masked(s) == s }
+}
+
+test "a command can set a variable using a space" {
+    let v = "Willow${"3r".repeat(4)}"
+    for l in ["set -gx CLOUD_SECRET ", "set -Ux DB_PASSWORD ", "setenv BUILD_TOKEN ", "env set ADMIN_PASSWORD ",
+        "tool config set service.token ", "host secrets set APP_SECRET ", "export API_KEY ", "set API_KEY ", "config:set AI_TOKEN "] {
+        assert masked("$l'$v' next") == "$l'[secret]' next"
+        assert masked("$l$v next") == "${l}[secret] next"
+    }
+    for a in ["set BUILD_NUMBER ", "this is my API_KEY ", "set WINDOW; LOG_TOKEN ", "set -gx CACHE_DIRECTORY "] {
+        assert masked("$a$v") == "$a$v"
+    }
+}
+
+test "an access setting can be a PAT or use a tagged encoding" {
+    for name in ["BOX_PAT", "DB_AUTH", "CI_AUTH", "ACCOUNT_KEY", "APP_KEY", "APP_SECRET"] {
+        let v = "K1${"Gb03".repeat(6)}=="
+        assert masked("$name=base64:$v") == "$name=[secret]"
+        assert masked("$name=$v") == "$name=[secret]"
+        assert is_secret_field(std.bytes.of_str(name), std.bytes.of_str(v))
+    }
+    for s in ["REQUIRE_AUTH=enabled", "NEEDS_AUTH=oauth2", "BUILD_PAT=on", "FEATURE_AUTH=false", "DB_AUTH=process.env.VALUE"] { assert masked(s) == s }
+}
+
+test "password literals in notes and tables preserve the surrounding markup" {
+    let v = "Marble${"Qa7".repeat(3)}!"
+    for tick in ["`", "**"] {
+        assert masked("Password: $tick$v$tick ok") == "Password: ${tick}[secret]$tick ok"
+        assert masked("**Password:** $tick$v$tick") == "**Password:** ${tick}[secret]$tick"
+        assert masked("Password is $tick$v$tick") == "Password is ${tick}[secret]$tick"
+    }
+    for a in ["| Password | ", "| Password: | ", "| **Password** | ", "Password:\n  ", "Password:\r\n", "password = \n"] {
+        assert masked("$a$v | note") == "${a}[secret] | note"
+    }
+    for s in ["| Password | Required |", "Password:\n  optional", "Password: `process.env.PASSWORD`", "password: **optional**", "Password:\n   reset-password2.ts"] {
+        assert masked(s) == s
+    }
+}
+
+test "only the password supplied to a form or a login call is hidden" {
+    let v = "Bottle${"8H".repeat(4)}"
+    for l in ["page.getByLabel('Password').fill(", "page.getByLabel(\"Password\").fill(", "screen.get_by_label('Password').fill(",
+        "client.login('user', ", "login(\"a@b.test\", ", "signIn('someone', ", "auth.sign_in('name', "] {
+        assert masked("$l'$v');") == "$l'[secret]');"
+    }
+    for l in ["getByLabel('Username').fill(", "method('name', ", "client.login("] { assert masked("$l'$v');") == "$l'$v');" }
+    for s in ["login('joe', env.PASSWORD)", "login(user, pass2)", "getByLabel('Password').fill(process.env.VALUE)"] { assert masked(s) == s }
+}
+
+test "a login can pass its user and a separate password" {
+    let v = "Pecan${"9t".repeat(5)}!"
+    for l in ["registry login -u alex -p ", "cmd -u alex -p ", "remote login --user alex -p ", "cli login -u 'a@b.c' -p="] {
+        assert masked("$l$v") == "${l}[secret]"
+    }
+    for s in ["docker run -u 1000 -p 1234:5678", "ssh -u joe -p 8022", "git -u joe -p patch-file2", "tool -u joe; cmd -p $v"] {
+        assert masked(s) == s
+    }
+}
+
+test "public keys remain searchable even if their values look like credentials" {
+    let v = "K1${"Gb03".repeat(9)}"
+    for name in ["PUBLIC_KEY", "AWS_PUBLIC_KEY", "PUBLIC_KEY_ID"] {
+        assert masked("$name=$v") == "$name=$v"
+        assert !is_secret_field(std.bytes.of_str(name), std.bytes.of_str(v))
+    }
+}
+
+test "password expressions and obvious variable placeholders remain searchable" {
+    for s in ["PASSWORD=changeme", "API_KEY=your-api-key-here2", "user.password = hashed2", "UPDATE people SET password = SHA2('turtle', 256)",
+        "password = crypto.sha256('foo', salt)", "UPDATE people SET password=HASHBYTES('SHA2_512', @input)"] {
+        assert masked(s) == s
+    }
+    let x = "apple(${"aT7".repeat(3)}"
+    assert masked("password=$x") == "password=[secret]"
+}
+
+test "a cut keeps the name and layout needed to mask a password" {
+    let v = "Daffodil${"gA3".repeat(4)}"
+    for s in ["name: API_KEY\n  value: $v", "config['PASSWORD']='$v'", "set -gx APP_SECRET $v", "<apiKey>$v</apiKey>",
+        "| Password | $v |", "Password:\n`$v`", "page.getByLabel('Password').fill('$v')", "client.login('sam', '$v')", "tool -u bob -p $v"] {
+        let text = "${"line ".repeat(12)}$s ${"tail ".repeat(20)}"
+        for n in 1..text.len() - 1 {
+            for x in [kept(text, n, 0), kept(text, 0, n)] {
+                std.test.assert_msg(!x.contains("Daffodil") && !x.contains("gA3"), "lost recognition at $n in $s")
+            }
+        }
+    }
+}
+
+test "a long composite identifier or source setting is not a mixed key" {
+    let digest = "4${"3fb5".repeat(9)}"
+    let id = "K${"7acm".repeat(5)}"
+    for s in ["staging_TABLE_archive8_${digest}_ready", "release-test-lib-$id-compiled", "SERVICE_AUTH=useLocalStorage",
+        "env['API_SECRET'] = 'MY_OTHER_SETTING'", "vars['USER_TOKEN']='disabled'", "env['CLIENT_SECRET'] = getClientId(name)",
+        "login('sam', 'default-role')", "login('sam', 'continue to the next step')", "tryLogin('sam', 'role-specific')",
+        "tool -u user -p /some/file3/Where.txt", "Password: `tmp/example/Problem7.js`", "Password: **a short message about Bug3"] {
+        std.test.assert_msg(masked(s) == s, "masked ordinary syntax")
+    }
+}
+
+test "credentials on the next line stay masked even when the last punctuation falls beyond the name" {
+    let v = "Tansy${"W4e".repeat(36)}!Bud8"
+    for s in ["- name: DATABASE_PASSWORD\n  value: $v", "password:\n   `$v`", "name: ADMIN_PASSWORD\r\n  value: |-\r\n    $v"] {
+        let t = "${"plain ".repeat(7)}$s ${"more ".repeat(18)}"
+        for n in 1..t.len() - 1 {
+            for x in [kept(t, n, 0), kept(t, 0, n)] {
+                std.test.assert_msg(!x.contains("Tansy") && !x.contains("W4e") && !x.contains("Bud8"), "cut $n left a piece")
+            }
+        }
+    }
+}
+
+test "a labeled service secret stays hidden even when pasted in lower case" {
+    for opening in ["whsec_", "GOCSPX-", "SG.", "ghp_"] {
+        let plain = "da${"ffodil".repeat(4)}"
+        assert masked("The secret for this example is $opening$plain here") == "The secret for this example is [secret] here"
+    }
+    let s = "API function napi_engine_release_handle(ctx)"
+    assert masked(s) == s
+}
