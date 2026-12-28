@@ -43,7 +43,7 @@ pub fn Query.new() -> Query { Query { words: [], exact: [], names: [] } }
 @derive(Copy)
 pub struct Pick { score: f64, seg: u32, doc: u32, at: u32 = 0, len: u32 = 0, line: u32 = 0, role: u8 = 0 }
 
-/// From one request to the next, or one tool call when looking for commands inside a session.
+/// From one request to the next, or one text when looking inside a session.
 pub struct Match { file: u64, began: u64, score: f64, picks: Vec<Pick> }
 
 /// One session, with its best stretches first. `twin` says that another account has a session with
@@ -611,11 +611,11 @@ struct Tally { slot: Map<u64, u64>, keys: Vec<u64>, own: Vec<u64>, picks: Vec<Pi
 
 fn Tally.new() -> Tally { Tally { slot: Map.new(), keys: [], own: [], picks: [] } }
 
-/// When looking for commands within one session each call has its own place,
-/// even if several calls belong to one request or share a line.
-priv fn Query.separate_calls(q: Query) -> bool { q.only == 'c' && q.within.len() > 0 }
+/// Within one session each text has its own place, even if several belong to one request or share a line.
+/// Only for requests do the replies count too: they often say what the request was about.
+priv fn Query.separate_texts(q: Query) -> bool { q.within.len() > 0 && q.only != 'm' }
 
-/// The number of the stretch `key`, or a fresh place for an individual call.
+/// The number of the stretch `key`, or a fresh place for an individual text.
 fn Tally.stretch(mut y: Tally, key: u64, separate: bool = false) -> u64 {
     if !separate && y.slot.lookup(key) is .Some(g) { return g }
     let g = y.keys.len()
@@ -757,7 +757,7 @@ fn terms_of(segs: Vec<Segment>, q: Query) -> Terms needs { std.sys.Fs, std.tasks
 /// Adds one term's postings in `v` to the per-document totals in `scratch`.
 priv fn score_place(v: View, docs: Docs, place: Place, share: f64, bit: u64, q: Query, ok: Vec<bool>, rare: f64, exact: bool, check_dates: bool, mut scratch: TallyScratch) {
     let only = q.only
-    let calls = q.separate_calls()
+    let single = q.separate_texts()
     let since = q.since
     let until = q.until
     let it = v.postings_of(place)
@@ -770,7 +770,7 @@ priv fn score_place(v: View, docs: Docs, place: Place, share: f64, bit: u64, q: 
         }
         let role = docs.role(doc)
         let aside = only != 0 && role != only
-        if aside && (exact || calls) { continue }
+        if aside && (exact || single) { continue }
         let length = docs.len(doc)
         let tf = occurrences.to_f64()
         let score = share * rare * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * length.to_f64() / 800.0)) * role_weight_of(role, length)
@@ -814,11 +814,11 @@ priv fn tally_seg(s: Segment, n: u64, q: Query, ok: Vec<bool>, terms: Terms, pla
             slot += 1
         }
     }
-    let calls = q.separate_calls()
+    let single = q.separate_texts()
     let y = Tally.new()
     let last_key: u64 = u64.MAX
     let stretch: u64 = 0
-    if exact && !calls {
+    if exact && !single {
         for doc_id in scratch.touched {
             let i = doc_id.to_u64()
             let words = scratch.words[i]
@@ -860,9 +860,9 @@ priv fn tally_seg(s: Segment, n: u64, q: Query, ok: Vec<bool>, terms: Terms, pla
         scratch.marks[i] = 0
         if exact && (mark & QUOTED) == 0 { continue }
         let key = (docs.file(i) << 32) | docs.began(i)
-        if calls || key != last_key {
+        if single || key != last_key {
             last_key = key
-            stretch = y.stretch(key, calls)
+            stretch = y.stretch(key, single)
         }
         if words != 0 { y.own[stretch] |= words }
         if score > 0.0 && score >= y.picks[stretch * PICKS + PICKS - 1].score {
@@ -928,7 +928,7 @@ pub fn search(c: Catalog, segs: Vec<Segment>, mut q: Query) -> Vec<Found>
         }
         for hit in move by_segment {
             let .Some(part) = move hit else { fail Damaged {} }
-            all.join_hits(part, q.separate_calls())
+            all.join_hits(part, q.separate_texts())
         }
     }
 
@@ -1263,7 +1263,7 @@ priv fn raw_order(c: Catalog, all: Tally, left: (f64, u64), right: (f64, u64)) -
     }
     if x < y { return .Less }
     if x > y { return .Greater }
-    // A search for commands within a session scores each call separately.
+    // A search within a session scores each text separately.
     let p = all.picks[a * PICKS]
     let q = all.picks[b * PICKS]
     if p.line < q.line { .Less } else if p.line > q.line { .Greater }

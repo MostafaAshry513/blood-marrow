@@ -186,6 +186,29 @@ test "searching inside one session" {
     }? }
 }
 
+test "inside a session every reply to one request is a result" {
+    provide { Real } { at_home { mut h =>
+        add(h.file(), said("look at the nest"))?
+        for k in 0..30 { add(h.file(), said("the walrus is on rock $k", role: "assistant"))? }
+        add(h.file(), said("the walrus and the badger share a rock because the tide is late, and nobody else swims there", role: "assistant"))?
+        for k in 30..60 { add(h.file(), said("the badger is in hole $k", role: "assistant"))? }
+        let found = h.hits(["walrus", "badger", "--session", "a", "--limit", "20"])?
+        assert found.len() == 1 && found[0].passages.len() == 20
+        assert found[0].passages[0].text.contains("share a rock")
+        assert h.run(["walrus", "badger", "--session", "a"])?.count(" agent: ") == 12
+    }? }
+}
+
+test "inside a session a request is found by what its replies say" {
+    provide { Real } { at_home { mut h =>
+        for (ask, reply) in [("count the walrus", "seven of them"), ("count the walrus again", "the badger hid one")] {
+            add(h.file(), "${said(ask)}${said(reply, role: "assistant")}")?
+        }
+        let found = h.hits(["walrus", "badger", "--mine", "--session", "a"])?
+        assert found[0].passages.len() == 2 && found[0].passages[0].text == "count the walrus again"
+    }? }
+}
+
 test "the same id in two accounts" {
     provide { Real } { at_home { mut h =>
         let other = "${h.path}/other/-tmp-demo"
