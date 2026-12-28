@@ -65,12 +65,12 @@ priv fn Folders.add_dir(mut f: Folders, path: str, root: u64, stamp: u64) {
 }
 
 /// What all of `folders` depends on besides the disk. With other roots or other forgotten sessions it starts anew.
-fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, exclude: Vec<ProjectFolder>) -> u64 {
+fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, rules: Vec<ProjectFolder>) -> u64 {
     let o = std.bytes.Bytes.new()
     for r in roots { o.push_str("${r.account}\n${r.agent.name()}\n${r.path}\n") }
     for x in forgotten { o.push_str("\n$x") }
-    for x in exclude {
-        o.push_str("\n\texclude\t${x.path}")
+    for x in rules {
+        o.push_str("\n\t${if x.only { "include" } else { "exclude" }}\t${x.path}")
         for root in x.trees { o.push_str("\t$root") }
     }
     std.hash.wyhash(o, 0)
@@ -178,8 +178,8 @@ fn above(path: str) -> str {
 const LOOK_TASK: u64 = 1000
 
 /// Looks for every transcript under `roots`. `now` is in nanoseconds. With `all`, every folder is opened.
-pub fn look(home: str, roots: Vec<Root>, forgotten: Vec<str>, now: i64, all: bool, exclude: Vec<ProjectFolder> = []) -> Look needs { std.sys.Fs, Bulk, std.tasks.Tasks } {
-    let asked = asked_of(roots, forgotten, exclude)
+pub fn look(home: str, roots: Vec<Root>, forgotten: Vec<str>, now: i64, all: bool, rules: Vec<ProjectFolder> = []) -> Look needs { std.sys.Fs, Bulk, std.tasks.Tasks } {
+    let asked = asked_of(roots, forgotten, rules)
     let old = if all { Folders.new() } else { Folders.load(home, asked) }
     let n = old.count()
     let cuts: Vec<u64> = [0]
@@ -406,15 +406,19 @@ priv fn Folders.with_skipped(f: Folders, check: ProjectCheck) -> Vec<u8> {
     d.push_u64_le(std.num.max(prior.n, check.n))
     d.push_u64_le(std.num.max(prior.agy, check.agy))
     for i in 0..check.hits.len() { d.push_byte(prior.hits[i] | check.hits[i]) }
+    d.push_u64_le(std.num.max(prior.inherited, check.inherited))
     [b for b in d.view_of()]
 }
 
 priv fn Folders.skipped_check(f: Folders, paths: Vec<ProjectFolder>) -> ProjectCheck {
     let check = ProjectCheck.new(paths)
-    if f.skipped.len() != 24 + paths.len() || std.bytes.load_u64_le(f.skipped, 0) != asked_of([], [], paths) { return check }
+    // Version 0.2.0 wrote no last count.
+    let counts = f.skipped.len() == 32 + paths.len()
+    if !counts && f.skipped.len() != 24 + paths.len() || std.bytes.load_u64_le(f.skipped, 0) != asked_of([], [], paths) { return check }
     check.n = std.bytes.load_u64_le(f.skipped, 8)
     check.agy = std.bytes.load_u64_le(f.skipped, 16)
     for i in 0..paths.len() { check.hits[i] = f.skipped[24 + i] }
+    if counts { check.inherited = std.bytes.load_u64_le(f.skipped, 24 + paths.len()) }
     check
 }
 

@@ -42,9 +42,12 @@ Put one project folder per line in `~/.marrow/exclude`.
 
 This leaves out those folders, everything below them and the sessions' subagents. It works for Claude Code, Codex, agy and Pi. Capitals make no difference. Marrow reads just enough of a new transcript to decide whether to skip it.
 
-Sessions already in the index disappear from search. Remove a line to bring them back. To erase the stored text, run `marrow forget --excluded` to see which sessions would go and which transcripts are missing. It shows the newest 20 sessions. To see more, add `--limit 100` to the preview. Check the whole selection before running `marrow forget --excluded --yes`. You can lose the only copy. Forgotten sessions stay out even if you remove the file.
+**To read only some projects**, put their folders in `~/.marrow/include` instead. Marrow then leaves out everything else, also projects that you start later and sessions that name no folder. You can use both files. `exclude` wins.
 
-- Codex worktrees under `~/.codex/worktrees` or `$CODEX_HOME/worktrees` count by repository name. For example, `~/work/shop` also covers `~/.codex/worktrees/ab12/shop`. This can include another repository named `shop`. List other worktrees and links separately.
+Sessions already in the index disappear from search. Change the file to bring them back. To erase the stored text, run `marrow forget --excluded` to see which sessions would go and which transcripts are missing. It shows the newest 20 sessions. To see more, add `--limit 100` to the preview. Check the whole selection before running `marrow forget --excluded --yes`. You can lose the only copy. Forgotten sessions stay out even if you remove the file. With `include`, this takes in every project that isn't named there.
+
+- Codex worktrees under `~/.codex/worktrees` or `$CODEX_HOME/worktrees` count by repository name. For example, `~/work/shop` also covers `~/.codex/worktrees/ab12/shop`. This can include another repository named `shop`. List other worktrees and links separately. With `include`, where a name isn't proof enough, Marrow leaves Codex worktrees out unless you add `~/.codex/worktrees` itself.
+- A subagent goes with its parent session, whatever folder it worked in, because what it was told comes from there. `marrow index` says how many are left out for that reason.
 - Marrow hides sessions whose project or parent it cannot tell. It won't erase them with this command. An id shared with a different project stops removal.
 - With a list in place, most agy sessions can disappear. Keep `history.jsonl` next to `brain` and run `marrow index`. Without it, Marrow leaves out all agy sessions. A path in a tool call alone can't tell it the project.
 - Run `marrow index` to check the list. It reports lines that match nothing and counts the transcripts it could not place. `marrow stats` also shows the warnings.

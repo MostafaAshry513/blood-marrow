@@ -128,7 +128,7 @@ priv fn removal_scope(roots: Vec<Root>, named: Named) -> Option<u64> needs { std
         o.push_byte(1)
         for n in [id.dev, id.low, id.high] { o.push_u64_le(n) }
     }
-    .Some(std.hash.wyhash(o, asked_of(roots, [], named.exclude)))
+    .Some(std.hash.wyhash(o, asked_of(roots, [], named.rules)))
 }
 
 /// A second listing, independent of the folder cache. Check for moves by file identity,
@@ -319,9 +319,9 @@ fn remove_deleted(home: str, mut c: Catalog, roots: Vec<Root>, named: Named, sum
     let .Some(scope) = removal_scope(roots, named) else { uncertain_deletion(action.manual)?; return }
     let t = Tracked.read(home, setting ?? 0, scope)
     let included: Vec<Project> = []
-    if named.exclude.len() > 0 {
+    if named.rules.len() > 0 {
         let copy = c.clone()
-        included = stored_projects(home, mut copy, named.exclude)?
+        included = stored_projects(home, mut copy, named.rules)?
     }
     let plan = missing_files(c, roots, sum.observed, included, action, mut t)
     let .Some(take) = selection(c, roots, plan.files) else { uncertain_deletion(action.manual)?; return }
@@ -336,7 +336,7 @@ fn remove_deleted(home: str, mut c: Catalog, roots: Vec<Root>, named: Named, sum
         let _ = purge_files(mut next, home, all, .Deleted)?
         let confirm = selection(c, roots, plan.files)
         let same = deletion_setting(home)? == setting && removal_scope(roots, named) == .Some(scope) &&
-            asked_of(roots, named.forgotten, named.exclude) == asked_of(load_roots(home)?, forgotten_in(home)?, exclusions(home)?)
+            asked_of(roots, named.forgotten, named.rules) == asked_of(load_roots(home)?, forgotten_in(home)?, project_rules(home)?)
         if !same || !(confirm is .Some(check) && check == take) {
             finish_removing(c, home)?
             uncertain_deletion(action.manual)?

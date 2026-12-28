@@ -124,7 +124,7 @@ struct Reading {
     copies: Copies
     typed: Map<u64, str>
     workspaces: Map<u64, str>
-    /// Project and owner read before work is shared, when the exclude file is in use.
+    /// Project and owner read before work is shared, when an exclude or include file is in use.
     expected: Map<str, (str, str, str)>
 }
 
@@ -302,7 +302,7 @@ priv fn can_resume_move(home: str, to: str) -> bool needs { std.sys.Fs } fails {
     if !(kind is .Dir) { return false }
     for e in std.sys.Fs.list(to)? {
         if is_system_file(e.name, e.kind) { continue }
-        if e.name == "roots" || e.name == "ignore" || e.name == "programs" || e.name == "exclude" {
+        if e.name == "roots" || e.name == "ignore" || e.name == "programs" || e.name == "exclude" || e.name == "include" {
             if !(e.kind is .File) || !std.sys.Fs.exists("$home/${e.name}")? { return false }
             if std.sys.Fs.read("$to/${e.name}")? != std.sys.Fs.read("$home/${e.name}")? { return false }
         } else if e.name == SEGMENTS {
@@ -329,7 +329,7 @@ pub fn set_aside(home: str, to: str) needs { std.sys.Fs } fails { std.sys.IoErro
         fail Refused { why: "cannot move the index into $to because something else is already there. Move or remove $to and try again" }
     }
     std.sys.Fs.make_dir_all(to)?
-    for name in ["roots", "ignore", "programs", "exclude"] {
+    for name in ["roots", "ignore", "programs", "exclude", "include"] {
         if std.sys.Fs.exists("$home/$name")? && entry_kind("$to/$name")? is .None {
             let _ = std.sys.Fs.copy_file("$home/$name", "$to/$name")?
         }
@@ -587,10 +587,10 @@ priv fn read_source(mut src: Source, i: u64, mut w: Writer, mut parts: Vec<Part>
     let plain = std.bytes.Bytes.new()
     let out: Vec<u8> = []
     let said = Said.new(how.named, src.waiting)
-    if src.agent is .Agy && how.named.exclude.len() > 0 {
+    if src.agent is .Agy && how.named.rules.len() > 0 {
         if how.workspaces.lookup(conversation_key(conversation_of(src.path))) is .Some(folder) { src.cwd = slashed(folder) }
     }
-    let expected: Option<(str, str, str)> = if inspect || how.named.exclude.len() == 0 { .None } else {
+    let expected: Option<(str, str, str)> = if inspect || how.named.rules.len() == 0 { .None } else {
         let .Some(want) = how.expected.lookup(src.path) else { fail Damaged {} }
         .Some(want)
     }
@@ -1313,7 +1313,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
     let roots = clean_roots(given_roots)
     // The same places in a copy that is imported.
     let places: Vec<Root> = [Root { path: copies.place(r.path), ..r.clone() } for r in roots]
-    let (c, found) = all { Catalog.load(home)?, look(home, places, named.forgotten, now.to_i64() * 1_000_000_000, !(effort is .Quick) || copies.is_some(), named.exclude) }
+    let (c, found) = all { Catalog.load(home)?, look(home, places, named.forgotten, now.to_i64() * 1_000_000_000, !(effort is .Quick) || copies.is_some(), named.rules) }
     let sum = Added { closed: found.walked.closed.clone(), seen: found.count() }
     if watch && !copies.is_some() { sum.observed = found.seen(.None) }
     let whole = effort is .Fresh
@@ -1384,13 +1384,13 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
     let agy = for (k, _) in pending { if roots[seen[k].root].agent is .Agy { break true } } else { false }
     if agy {
         how.typed = typed_in(roots, copies)
-        if named.exclude.len() > 0 { how.workspaces = typed_in(roots, copies, true) }
+        if named.rules.len() > 0 { how.workspaces = typed_in(roots, copies, true) }
     }
-    let skipped = ProjectCheck.new(named.exclude)
-    if pending.len() > 0 && named.exclude.len() > 0 { check_projects(c, roots, seen, pending, mut how, mut skipped) }
+    let skipped = ProjectCheck.new(named.rules)
+    if pending.len() > 0 && named.rules.len() > 0 { check_projects(c, roots, seen, pending, mut how, mut skipped) }
     for (k, row) in pending {
         let f = seen[k].clone()
-        if named.exclude.len() > 0 && how.expected.lookup(f.path) is .None { continue }
+        if named.rules.len() > 0 && how.expected.lookup(f.path) is .None { continue }
         let packed = f.path.ends_with(".zst")
         let at = row ?? c.sources.len()
         if at == c.sources.len() {

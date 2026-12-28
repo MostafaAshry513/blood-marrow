@@ -431,7 +431,7 @@ priv fn current(home: str, skip_removal: bool = false) -> Option<Catalog>
 priv fn names_given(home: str) -> Named needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, marrow.Refused } {
     let ignore = lines_in("$home/ignore")?
     ignore.push("marrow")
-    Named { ignore, programs: lines_in("$home/programs")?, forgotten: lines_in("$home/$FORGOTTEN")?, exclude: exclusions(home)? }
+    Named { ignore, programs: lines_in("$home/programs")?, forgotten: lines_in("$home/$FORGOTTEN")?, rules: project_rules(home)? }
 }
 
 /// The text of a file that the person wrote. Editors and shells on Windows can put a mark before it, or
@@ -665,7 +665,7 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
     let segs: Vec<Segment> = []
     defer close_all(move segs)
     let c = visible(home, open_index(home, move have, mut segs)?)?
-    if c.sources.len() == 0 && exclusions(home)?.len() == 0 { fail no_transcripts(home)? }
+    if c.sources.len() == 0 && project_rules(home)?.len() == 0 { fail no_transcripts(home)? }
     if f.account is .Some(a) { check_account(c, a)? }
     if q.own_session.len() > 0 {
         let now = std.sys.Clock.wall().ns
@@ -1582,8 +1582,8 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
     if f.excluded && f.what.len() > 0 { fail Refused { why: "give session ids or --excluded, not both" } }
     if !f.excluded && f.what.len() == 0 { fail Refused { why: "say which sessions, by the ids at the start of the results: marrow forget ID" } }
     let c = (move have) ?? Catalog.load(home)?
-    let paths = exclusions(home)?
-    if f.excluded && paths.len() == 0 { fail Refused { why: "no projects are named in $home/exclude. Nothing was forgotten" } }
+    let paths = project_rules(home)?
+    if f.excluded && paths.len() == 0 { fail Refused { why: "no projects are named in $home/exclude or $home/include. Nothing was forgotten" } }
     let where: Vec<Project> = if paths.len() == 0 { [] } else { stored_projects(home, mut c, paths)? }
     let before = forgotten_in(home)?
     let ids: Vec<str> = []
@@ -1619,7 +1619,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
         if c.sources[i].dead { continue }
         if by_id.lookup(whole_id(c.sources[i])) is .Some(k) {
             if where.len() > 0 && where[i] != (if f.excluded { Project.Excluded } else { Project.Included }) {
-                fail Refused { why: "an id belongs to a project hidden by exclude and to another project, or its folder is unknown. Nothing was forgotten" }
+                fail Refused { why: "an id belongs to a project that is left out and to another project, or its folder is unknown. Nothing was forgotten" }
             }
             groups[k].push(i)
         }
@@ -1629,6 +1629,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
         let take = Vec.filled(c.sources.len(), false)
         for g in groups { for i in g { take[i] = true } }
         preview(c, take, f.limit ?? 20, "marrow forget --excluded", paths, mut out)?
+        if lists_used(paths) != "exclude" { out.push_str("This takes in every project that $home/include doesn't name.\n") }
         out.push_str("Nothing has been removed yet. To remove all selected sessions for good, run\n  marrow forget --excluded --yes\n")
         say(out.to_str() ?? "")?
         return
@@ -1673,7 +1674,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
         std.sys.Fs.lock(lock, .Exclusive)?
     }
     if !(kind_at(home)? is .Own) { fail Refused { why: "another version of marrow has just changed the index. Nothing was forgotten; try again" } }
-    if paths.len() > 0 && (!c.is_current(home)? || paths != exclusions(home)? || where != stored_projects(home, mut c, paths)?) {
+    if paths.len() > 0 && (!c.is_current(home)? || paths != project_rules(home)? || where != stored_projects(home, mut c, paths)?) {
         fail Refused { why: "the index or excluded projects changed. Nothing was forgotten. Check the preview again" }
     }
     write_forgotten(home, ids)?
@@ -1742,7 +1743,7 @@ pub struct Import {
 @cli.Command(name: "marrow forget", about: "`marrow forget ID...`: take whole sessions out of the index for good, with their subagents, and don't read them again. Transcripts are not touched. Without --yes it only shows what would go. To undo it, remove the id from ~/.marrow/forgotten and run marrow index: that reads the transcript again, if it still exists. Copies you made of ~/.marrow yourself, such as a backup or Time Machine, still hold the text")
 pub struct Forget {
     @cli.Command(positional: true, value_name: "ID", help: "The ids of the sessions") what: Vec<str>,
-    @cli.Command(help: "The sessions hidden by the exclude file whose project is known") excluded: bool,
+    @cli.Command(help: "The sessions left out by exclude or include whose project is known") excluded: bool,
     @cli.Command(help: "Remove the indexed text of missing transcripts. A restored file can come back") deleted: bool,
     @cli.Command(help: "With --deleted, include missing files of unknown origin. These can be old backup imports") include_older: bool,
     @cli.Command(help: "With --deleted, include missing Claude Code project folders under a root with other projects") include_missing_projects: bool,
@@ -1790,7 +1791,7 @@ priv fn until_when(d: str) -> u32 needs { std.sys.Clock } fails { marrow.Refused
 
 priv fn list(home: str, c: Catalog, l: Listing) needs { Machine } fails { std.sys.IoError, marrow.Refused } {
     if l.limit == 0 { fail Refused { why: "--limit must be at least 1" } }
-    if c.sources.len() == 0 && exclusions(home)?.len() == 0 { fail no_transcripts(home)? }
+    if c.sources.len() == 0 && project_rules(home)?.len() == 0 { fail no_transcripts(home)? }
     if l.account is .Some(a) { check_account(c, a)? }
     let since: u32 = if l.days is .Some(n) { ago(n) } else if l.since is .None && l.until is .None && l.project is .None { ago(7) } else { 0 }
     if l.since is .Some(d) { since = since_when(d)? }
@@ -1837,7 +1838,7 @@ priv fn contents(c: Catalog) -> str {
     for s in c.sources { if !s.dead { files += 1; kept += s.said } }
     let tenths = bytes / 100_000
     if c.hidden > 0 {
-        return "${sessions(c).len()} sessions in $files transcripts, $kept texts. ${counted(c.hidden, "transcript")} hidden by exclude. ${tenths / 10}.${tenths % 10} MB in all"
+        return "${sessions(c).len()} sessions in $files transcripts, $kept texts. ${counted(c.hidden, "transcript")} hidden by ${lists_used(c.check.paths)}. ${tenths / 10}.${tenths % 10} MB in all"
     }
     "${sessions(c).len()} sessions in $files transcripts, $texts texts, ${tenths / 10}.${tenths % 10} MB"
 }
@@ -1982,7 +1983,7 @@ priv fn answer(typed: Vec<str>)
     if args.len() == 0 || !search && args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(HELP)?; return }
     if args[0] == "--version" || args[0] == "-V" || args.len() == 1 && args[0] == "version" { say("marrow $VERSION\n")?; return }
     if is_setup(args) { setup(cli.parse<marrow.Setup>(args_after(args))?)?; return }
-    let _ = exclusions(home)?
+    let _ = project_rules(home)?
     if (search || args[0] != "index") && kind_at(home)? is .Foreign { fail Refused { why: another(home, foreign_index(home, home)?) } }
     if search {
         warn("taken as a search, since these words are not for `marrow ${args[0]}`")

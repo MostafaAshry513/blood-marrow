@@ -4,7 +4,7 @@ namespace marrow
 /// Names that change how transcripts are read: commands whose calls and results are left out, such as
 /// history search finding itself, and programs that start sessions, so that nobody typed what those hold.
 /// `forgotten` has the ids of the sessions that are not to be read.
-pub struct Named { ignore: Vec<str>, programs: Vec<str>, forgotten: Vec<str> = [], exclude: Vec<ProjectFolder> = [] }
+pub struct Named { ignore: Vec<str>, programs: Vec<str>, forgotten: Vec<str> = [], rules: Vec<ProjectFolder> = [] }
 
 /// The texts of one line. Roles: `m` typed by the person, `a` the agent's prose, `b` a prompt from
 /// a script or another agent, `c` a tool call, `t` a tool result, `s` what a call looked up in past sessions.
@@ -507,7 +507,7 @@ priv fn agy_line(c: std.json.Cursor, kind: str, typed: Map<u64, str>, workspaces
         let folder = typed.lookup(key)
         if folder is .None { folder = typed.lookup(typed_key(src.session)) }
         src.auto = folder is .None && (src.auto || src.asks == 0)
-        if s.named.exclude.len() > 0 {
+        if s.named.rules.len() > 0 {
             folder = workspaces.lookup(conversation_key(src.session))
             if folder is .None { folder = workspaces.lookup(key) }
         }
@@ -525,7 +525,7 @@ priv fn agy_line(c: std.json.Cursor, kind: str, typed: Map<u64, str>, workspaces
             let name = b.str_or("name", "")?
             if b.get_field("args")? is .Some(a) {
                 call(name, a, mut one)?
-                if src.cwd.len() == 0 && s.named.exclude.len() == 0 { learn_folder(mut src, folder_in(a)?) }
+                if src.cwd.len() == 0 && s.named.rules.len() == 0 { learn_folder(mut src, folder_in(a)?) }
             } else { one.push_str(name) }
             s.put_call(NEXT, name, one)
         }

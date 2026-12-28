@@ -1,0 +1,139 @@
+/// `~/.marrow/include`: only the projects that the person names.
+namespace marrow
+
+priv fn in_folder(id: str, folder: str, ask: str) -> str { "${codex_start("\"id\": \"$id\"").replace("/tmp/demo", folder)}${typed(ask)}" }
+
+test "only the folders in include are read, also when a project comes later" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put("${h.path}/include", "# mine\n/tmp/demo\n")?
+        put(h.file("one"), in_folder(FIRST, "/tmp/demo/pond", "swimming walrus"))?
+        put(h.file("two"), in_folder(SECOND, "/tmp/demolition", "flying heron"))?
+        pack(h.file("two"))?
+        put(h.file("three"), in_folder(THIRD, "", "sleeping turtle"))?
+        assert h.finds("walrus")? && !h.finds("heron")? && !h.finds("turtle")?
+        put(h.file("four"), in_folder("019d6fe4-bbbb-7d21-b716-23449db223ca", "/tmp/later", "running badger"))?
+        assert !h.finds("badger")?
+        assert Catalog.load(h.path)?.sources.len() == 1 && h.having("heron")?.len() == 0 && h.having("badger")?.len() == 0
+        put("${h.path}/include", "/tmp/demo\n/tmp/later")?
+        assert h.finds("walrus")? && h.finds("badger")? && !h.finds("heron")?
+        std.sys.Fs.remove("${h.path}/include")?
+        for word in ["walrus", "heron", "turtle", "badger"] { assert h.finds(word)? }
+    }? }
+}
+
+test "exclude wins over include" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("swimming walrus", session: "aaaa1111"))?
+        put(h.file("two"), said("flying heron", session: "bbbb2222").replace("/tmp/demo", "/tmp/demo/secret"))?
+        put("${h.path}/include", "/tmp/demo")?
+        put("${h.path}/exclude", "/tmp/demo/secret")?
+        assert h.finds("walrus")? && !h.finds("heron")?
+        put("${h.path}/include", "/tmp/demo/secret")?
+        assert !h.finds("walrus")? && !h.finds("heron")?
+        assert h.run(["stats"])?.contains("1 transcript hidden by include and exclude")
+    }? }
+}
+
+test "include compares whole folder names on Windows" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put("${h.path}/include", "C:\\demo\\A\r\n")?
+        put(h.file("one"), in_folder(FIRST, "c:/Demo/a/src", "swimming walrus"))?
+        put(h.file("two"), in_folder(SECOND, "C:/demo/AB", "flying heron"))?
+        put(h.file("three"), in_folder(THIRD, "D:/demo/A", "running badger"))?
+        assert h.finds("walrus")? && !h.finds("heron")? && !h.finds("badger")?
+    }? }
+}
+
+test "the name of a Codex worktree lets nothing in" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put("${h.path}/include", "/tmp/shop")?
+        put(h.file("one"), in_folder(FIRST, "${h.path}/.codex/worktrees/ab12/shop", "swimming walrus"))?
+        put(h.file("two"), in_folder(SECOND, "/tmp/shop", "flying heron"))?
+        assert !h.finds("walrus")? && h.finds("heron")?
+        for _ in 0..2 {
+            let r = h.ran(["index"])?
+            assert r.err.contains("include, line 1") && r.err.contains("add ~/.codex/worktrees") && r.err.contains("unknown")
+        }
+        assert h.run(["forget", "--excluded"])?.contains("no sessions")
+        put("${h.path}/include", "/tmp/shop\n~/.codex/worktrees")?
+        assert h.finds("walrus")? && h.finds("heron")? && !h.ran(["index"])?.err.contains("include")
+        put("${h.path}/exclude", "/tmp/shop")?
+        assert !h.finds("walrus")? && !h.finds("heron")?
+    }? }
+}
+
+test "a subagent needs its own folder and its parent in include" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        let child = "\"id\": \"$SECOND\", \"parent_thread_id\": \"$FIRST\", \"thread_source\": \"subagent\""
+        put(h.file("one"), in_folder(FIRST, "/tmp/demo", "swimming walrus"))?
+        put(h.file("two"), "${codex_start(child).replace("/tmp/demo", "/tmp/other")}${typed("flying heron")}")?
+        put("${h.path}/include", "/tmp/demo")?
+        assert h.finds("walrus")? && !h.finds("heron")? && !h.ran(["index"])?.err.contains("subagent")
+        put("${h.path}/include", "/tmp/other")?
+        assert !h.finds("walrus")? && !h.finds("heron")?
+        for cmd in ["index", "stats"] { assert h.ran([cmd.clone()])?.err.contains("Left out 1 subagent that worked in another project") }
+        std.sys.Fs.remove(h.file("one"))?
+        h.run(["index", "--fresh"])?
+        assert !h.finds("heron")?
+        put("${h.path}/include", "/tmp/demo\n/tmp/other")?
+        put(h.file("one"), in_folder(FIRST, "/tmp/demo", "swimming walrus"))?
+        assert h.finds("walrus")? && h.finds("heron")?
+    }? }
+}
+
+test "a subagent left out for its parent is counted with exclude too" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("swimming walrus", session: "aaaa1111"))?
+        put(h.file("agent-1"), from_sub("flying heron", "aaaa1111", "cc").replace("/tmp/demo", "/tmp/other"))?
+        put("${h.path}/exclude", "/tmp/demo")?
+        for _ in 0..2 { assert h.ran(["index"])?.err.contains("Left out 1 subagent that worked in another project") }
+        assert !h.ran(["list"])?.err.contains("subagent")
+    }? }
+}
+
+test "a Claude worker without a parent needs the exact folder of its project" {
+    provide { Real } { at_home { mut h =>
+        let projects = "${h.src}/projects"
+        h.roots([("me", "claude", projects.clone())])?
+        for (id, group, word) in [("aaaa1111", "-tmp-demo", "walrus"), ("bbbb2222", "-tmp-demo-web", "heron"), ("cccc3333", "-tmp-other", "badger")] {
+            let dir = "$projects/$group/$id/subagents"
+            std.sys.Fs.make_dir_all(dir)?
+            put("$dir/agent-$id.jsonl", from_sub("find the $word", id, id))?
+        }
+        put("${h.path}/include", "/tmp/demo")?
+        assert h.finds("walrus")? && !h.finds("heron")? && !h.finds("badger")?
+    }? }
+}
+
+test "what include leaves out can be checked and then removed" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("swimming walrus", session: "aaaa1111"))?
+        put(h.file("two"), said("flying heron", session: "bbbb2222").replace("/tmp/demo", "/tmp/other"))?
+        put(h.file("three"), said("sleeping turtle", session: "cccc3333").replace("/tmp/demo", ""))?
+        assert h.finds("walrus")? && h.finds("heron")? && h.finds("turtle")?
+        put("${h.path}/include", "/tmp/demo")?
+        let r = h.run(["forget", "--excluded"])?
+        assert r.contains("bbbb2222") && !r.contains("aaaa1111") && !r.contains("cccc3333") && r.contains("include doesn't name")
+        h.run(["forget", "--excluded", "--yes"])?
+        std.sys.Fs.remove("${h.path}/include")?
+        assert h.finds("walrus")? && !h.finds("heron")? && h.finds("turtle")? && h.having("heron")?.len() == 0
+    }? }
+}
+
+test "a broken include list stops every command" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("swimming walrus", session: "aaaa1111"))?
+        assert h.finds("walrus")?
+        for bad in ["", "# only a comment", "demo", "/tmp/*", "/tmp/../demo"] {
+            put("${h.path}/include", bad)?
+            for cmd in [["walrus"], ["index"], ["list"], ["files"], ["stats"]] {
+                let err = h.refused([cmd[0].clone()])?
+                assert err.contains("include") && !err.contains("swimming")
+            }
+        }
+    }? }
+}

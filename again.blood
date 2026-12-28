@@ -282,7 +282,7 @@ fn again(home: str, move have: Option<Catalog>, a: Again)
     let segs: Vec<Segment> = []
     defer close_all(move segs)
     let c = visible(home, open_index(home, move have, mut segs)?)?
-    if c.sources.len() == 0 && exclusions(home)?.len() == 0 { fail no_transcripts(home)? }
+    if c.sources.len() == 0 && project_rules(home)?.len() == 0 { fail no_transcripts(home)? }
     if a.account is .Some(name) { check_account(c, name)? }
     let groups = sessions(c)
     let shared = shared_ids(c, groups)

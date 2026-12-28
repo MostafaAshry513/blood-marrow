@@ -1,4 +1,4 @@
-/// Project exclusions. Keep the catalog intact until the person asks to forget.
+/// Which projects to read. Keep the catalog intact until the person asks to forget.
 namespace marrow
 
 /// A folder as the transcripts name it. Do not open a path supplied by a transcript.
@@ -16,6 +16,20 @@ fn project_path(path: str) -> str {
 @derive(Eq)
 pub struct ProjectFolder {
     path: str, spelling: str, line: u64, leaf: str, encoded: str, trees: Vec<str>
+    /// From `include`: what no such folder holds is left out. Otherwise from `exclude`, which wins.
+    only: bool = false
+}
+
+/// A line that matched, or that matched just the repository name of a Codex worktree.
+const HIT: u8 = 1
+const NAMED: u8 = 2
+
+priv fn has_only(folders: Vec<ProjectFolder>) -> bool { for x in folders { if x.only { break true } } else { false } }
+
+/// The files in use, for messages.
+fn lists_used(folders: Vec<ProjectFolder>) -> str {
+    let both = for x in folders { if !x.only { break true } } else { false }
+    if !has_only(folders) { "exclude" } else if both { "include and exclude" } else { "include" }
 }
 
 /// Claude Code replaces punctuation, including separators, in the parent project's folder name.
@@ -25,10 +39,17 @@ priv fn encoded_folder(path: str) -> str {
     o.to_str() ?? ""
 }
 
+/// What the person put in `exclude` and `include`.
+fn project_rules(home: str) -> Vec<ProjectFolder> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
+    let out = folders_named(home, false)?
+    for x in folders_named(home, true)? { out.push(x.clone()) }
+    out
+}
+
 /// A missing file is the only way to turn this off. A dangling link, a file being rewritten and a
 /// permissions error must not turn a search into one over the whole history.
-fn exclusions(home: str) -> Vec<ProjectFolder> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
-    let name = "$home/exclude"
+priv fn folders_named(home: str, only: bool) -> Vec<ProjectFolder> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
+    let name = "$home/${if only { "include" } else { "exclude" }}"
     let problem = Refused { why: "cannot read $name. Make it a regular file with one full folder path per line, or remove it to include all projects" }
     let kind = entry_kind(name) catch { _ => fail problem }
     let .Some(k) = kind else { return [] }
@@ -50,7 +71,7 @@ fn exclusions(home: str) -> Vec<ProjectFolder> needs { std.sys.Fs, std.sys.Env }
             fail Refused { why: "$name, line ${i + 1}: write one full folder path, from /, a drive or ~/ on, without .. or wildcards" }
         }
         let names = p.split("/")
-        out.push(ProjectFolder { path: p.clone(), spelling: line.clone(), line: i + 1, leaf: names[names.len() - 1].clone(), encoded: encoded_folder(p), trees: trees.clone() })
+        out.push(ProjectFolder { path: p.clone(), spelling: line.clone(), line: i + 1, leaf: names[names.len() - 1].clone(), encoded: encoded_folder(p), trees: trees.clone(), only })
     }
     if out.len() == 0 { fail problem }
     out
@@ -74,33 +95,45 @@ priv fn in_tree(path: str, folder: ProjectFolder) -> bool {
 priv fn place_of(path: str, mut check: ProjectCheck) -> Project {
     let p = project_path(path)
     if p.len() == 0 { return .Unknown }
-    let place = Project.Included
+    let (inside, outside, excludes) = (!has_only(check.paths), false, false)
+    let named: Vec<u64> = []
     for i in 0..check.paths.len() {
         let x = check.paths[i].path.clone()
-        if p == x || p.starts_with(x) && (x.ends_with("/") || p.byte(x.len()) == '/') || in_tree(p, check.paths[i]) {
-            check.hits[i] = 1
-            place = .Excluded
-        }
+        let below = p == x || p.starts_with(x) && (x.ends_with("/") || p.byte(x.len()) == '/')
+        let tree = in_tree(p, check.paths[i])
+        let only = check.paths[i].only
+        if !only { excludes = true }
+        if below || tree && !only {
+            check.hits[i] |= HIT
+            if only { inside = true } else { outside = true }
+        } else if tree { named.push(i) }
     }
-    if place == .Included {
+    if outside { return .Excluded }
+    // Another repository can have the same name. That can keep a session out, but not let one in.
+    if !inside {
+        for i in named { check.hits[i] |= NAMED }
+        return if named.len() > 0 { .Unknown } else { .Excluded }
+    }
+    if excludes {
         // Some sessions record only the generated id. No repository name can be recovered.
         for root in check.paths[0].trees {
             if p.starts_with(root) && std.text.find_byte_in(p, root.len(), p.len(), '/') == p.len() { return .Unknown }
         }
     }
-    place
+    .Included
 }
 
 /// When a repository name is the only connection to a worktree, call that out in the preview.
 fn worktree_match(path: str, folders: Vec<ProjectFolder>) -> bool {
     let p = project_path(path)
-    for folder in folders { if in_tree(p, folder) { return true } }
+    for folder in folders { if !folder.only && in_tree(p, folder) { return true } }
     false
 }
 
 /// Without a parent, a Claude worker can still tell us both folders. Its path is
 /// projects/ENCODED_PROJECT/SESSION/subagents/agent-ID.jsonl. This spelling can be ambiguous:
-/// it can keep a worker out but cannot itself authorize permanent removal.
+/// it can keep a worker out but cannot itself authorize permanent removal. With `include`, only the folder
+/// itself counts, not those that seem to be below it.
 priv fn parent_clear(s: Source, mut check: ProjectCheck) -> bool {
     let parts = slashed(s.path).split("/")
     let n = parts.len()
@@ -108,17 +141,22 @@ priv fn parent_clear(s: Source, mut check: ProjectCheck) -> bool {
     let parent = encoded_folder(std.text.lower(parts[n - 4]))
     if !(parent.starts_with("-") || parent.len() > 3 && parent.byte(1) == '-' && parent.byte(2) == '-') || parent.len() >= 200 { return false }
     let clear = true
+    let inside = !has_only(check.paths)
     for i in 0..check.paths.len() {
         let x = check.paths[i].encoded.clone()
-        if parent == x || x == "-" || parent.starts_with("$x-") { check.hits[i] = 1; clear = false }
+        if check.paths[i].only {
+            if parent == x || x == "-" { check.hits[i] |= HIT; inside = true }
+            continue
+        }
+        if parent == x || x == "-" || parent.starts_with("$x-") { check.hits[i] |= HIT; clear = false }
         for tree in check.paths[i].trees {
             if parent.starts_with(encoded_folder(tree)) && "$parent-".contains("-${encoded_folder(check.paths[i].leaf)}-") {
-                check.hits[i] = 1
+                check.hits[i] |= HIT
                 clear = false
             }
         }
     }
-    clear
+    clear && inside
 }
 
 /// In an old catalog an agy folder can be just a path from a tool call. Only a workspace
@@ -132,7 +170,7 @@ priv fn recorded(s: Source, typed: Map<u64, str>, mut check: ProjectCheck) -> Pr
     place_of(folder, mut check)
 }
 
-/// Whether each transcript belongs to an excluded project. Parents may come after their workers,
+/// Whether each transcript belongs to a project that is left out. Parents may come after their workers,
 /// or in the earlier catalog. A Codex worker may name another worker as its parent. Resolve the
 /// links before any worker writes texts. An orphan or a cycle without a parent stays unknown.
 fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, mut check: ProjectCheck) -> Vec<Project> {
@@ -168,6 +206,8 @@ fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, mut check:
     // part a candidate for permanent removal just because it shares an id.
     for (i, key) in mains { if excluded.contains(key) { out[i] = .Unknown } }
     for (i, parent, child) in links {
+        // Its own folder may be fine, but its brief comes from a project that is left out.
+        if out[i] == .Included && excluded.contains(parent) { check.inherited += 1 }
         out[i] = if excluded.contains(parent) || excluded.contains(child) { .Excluded }
             else if included.contains(parent) { .Included }
             else if out[i] == .Included {
@@ -185,6 +225,8 @@ pub struct ProjectCheck {
     hits: Vec<u8> = []
     n: u64 = 0
     agy: u64 = 0
+    /// Subagents in a folder that is read, whose parent is in one that isn't.
+    inherited: u64 = 0
 }
 
 fn ProjectCheck.new(paths: Vec<ProjectFolder>) -> ProjectCheck {
@@ -200,21 +242,30 @@ fn ProjectCheck.report(u: ProjectCheck, home: str) needs { std.sys.Stdio, std.sy
     if u.paths.len() == 0 { return }
     let skipped = skipped_projects(home, u.paths)
     for i in 0..u.paths.len() {
-        if u.hits[i] == 0 && skipped.hits[i] == 0 {
-            warn("$home/exclude, line ${u.paths[i].line}: no known transcript matches ${u.paths[i].spelling}. Check the folder name")
+        let x = u.paths[i].clone()
+        let where = "$home/${if x.only { "include" } else { "exclude" }}, line ${x.line}"
+        let hit = u.hits[i] | skipped.hits[i]
+        if hit == 0 { warn("$where: no known transcript matches ${x.spelling}. Check the folder name") }
+        if hit & NAMED != 0 {
+            warn("$where: Codex worktrees of a repository with the same name as ${x.spelling} are left out, since it can be another one. To include all Codex worktrees, add ~/.codex/worktrees to that file")
         }
+    }
+    let own = u.inherited + skipped.inherited
+    if own > 0 {
+        warn("Left out ${counted(own, "subagent")} that worked in another project. What a subagent is told comes from its parent session, and here that belongs to a project that is left out")
     }
     let n = u.n + skipped.n
     let agy = u.agy + skipped.agy
     if n == 0 { return }
     let which = if n == 1 { "1 transcript" } else { "$n transcripts" }
     let more = if agy > 0 { " Of these, $agy ${if agy == 1 { "is" } else { "are" }} from agy. Keep history.jsonl next to brain and run marrow index" } else { "" }
-    warn("exclude is in use. Left out $which because the project folder or parent session is unknown. These stay out of the removal list.$more")
+    let used = lists_used(u.paths)
+    warn("$used ${if used.contains(" ") { "are" } else { "is" }} in use. Left out $which because the project folder or parent session is unknown. These stay out of the removal list.$more")
 }
 
 /// A view for one command, made after opening (or reopening) the catalog. Never saved.
 fn visible(home: str, move c: Catalog, explain: bool = false) -> Catalog needs { Machine } fails { std.sys.IoError, marrow.Refused } {
-    let paths = exclusions(home)?
+    let paths = project_rules(home)?
     if paths.len() == 0 { return c }
     let where = stored_projects(home, mut c, paths)?
     for i in 0..where.len() {
