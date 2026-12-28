@@ -540,7 +540,7 @@ test "incremental gather continuation matches full ranking across truncated boun
         assert !stopped
         let rest = remaining_ranked(catalog, all, raw_scores, raw_scores[last], fallen, true)
         let _ = g.feed(catalog, segments, [], all, rest, q, mut cache)
-        let inc_found = g.finish(catalog, [])
+        let inc_found = g.finish(catalog, [], q)
 
         let full_ranked = select_top_k(catalog, all, raw_scores, raw_scores.len())
         for elem in mut full_ranked { elem.0 = fallen_rescore(elem) }

@@ -20,6 +20,8 @@ pub struct Query {
     only: u8 = 0
     /// Only these sources, when there are any: the session to search inside.
     within: Vec<u64> = []
+    /// Only subagents, each as a result of its own.
+    subagents: bool = false
     /// Where the search was asked from: the folder, the account and the session, which is left out.
     here: str = ""
     own_account: str = ""
@@ -39,6 +41,9 @@ pub struct Query {
 
 pub fn Query.new() -> Query { Query { words: [], exact: [], names: [] } }
 
+/// Whether the results are texts of one session, not sessions or subagents.
+pub fn Query.inside(q: Query) -> bool { q.within.len() > 0 && !q.subagents }
+
 /// One text that matched, with cached metadata so later stages do not re-map segments for len/time/role.
 @derive(Copy)
 pub struct Pick { score: f64, seg: u32, doc: u32, at: u32 = 0, len: u32 = 0, line: u32 = 0, role: u8 = 0 }
@@ -56,6 +61,8 @@ pub struct Found {
     sources: Vec<u64>
     twin: bool = false
     also: Vec<(u64, bool)> = []
+    /// Whether this is one subagent, and so are those in `also`.
+    subagent: bool = false
     /// Segment numbers that hold documents of `matches[0].file`, in segment order.
     lead_segments: Vec<u64> = []
 }
@@ -64,6 +71,9 @@ pub struct Found {
 pub fn same_session(a: Source, b: Source) -> bool {
     a.session == b.session && a.account == b.account && a.agent == b.agent && (a.session.len() > 0 || a.path == b.path)
 }
+
+/// Whether two transcripts go into one result.
+priv fn one_result(c: Catalog, a: u64, b: u64, q: Query) -> bool { a == b || !q.subagents && same_session(c.sources[a], c.sources[b]) }
 
 /// As in same_session. Neither the agent nor the account can contain a slash.
 /// A leading slash distinguishes a path from a session id.
@@ -431,11 +441,12 @@ priv fn allowed(c: Catalog, q: Query) -> Vec<bool> {
     let out: Vec<bool> = Vec.with_capacity<bool>(c.sources.len())
     if q.within.len() > 0 {
         for _ in c.sources { out.push(false) }
-        for i in q.within { out[i] = true }
+        for i in q.within { out[i] = !q.subagents || c.sources[i].sub.len() > 0 }
         return out
     }
     for s in c.sources {
         let ok = !s.dead && (s.to == 0 || s.to >= q.since) && s.from <= q.until
+        if ok && q.subagents { ok = s.sub.len() > 0 }
         if ok && q.project.len() > 0 { ok = in_project(s, q.project) }
         if ok && q.account.len() > 0 { ok = s.account == q.account }
         if ok && q.own_session.len() > 0 && s.session == q.own_session {
@@ -613,7 +624,7 @@ fn Tally.new() -> Tally { Tally { slot: Map.new(), keys: [], own: [], picks: [] 
 
 /// Within one session each text has its own place, even if several belong to one request or share a line.
 /// Only for requests do the replies count too: they often say what the request was about.
-priv fn Query.separate_texts(q: Query) -> bool { q.within.len() > 0 && q.only != 'm' }
+priv fn Query.separate_texts(q: Query) -> bool { q.inside() && q.only != 'm' }
 
 /// The number of the stretch `key`, or a fresh place for an individual text.
 fn Tally.stretch(mut y: Tally, key: u64, separate: bool = false) -> u64 {
@@ -883,7 +894,7 @@ fn scaled_limit(limit: u64, factor: u64) -> u64 {
 
 /// How many matching stretches fill one result in gather.
 priv fn Query.per_session(q: Query) -> u64 {
-    if q.only != 0 || q.within.len() > 0 { q.limit } else { STRETCHES }
+    if q.only != 0 || q.inside() { q.limit } else { STRETCHES }
 }
 
 /// The sessions that best answer `q`, best first. What is ranked is a stretch of work: it scores for
@@ -1032,7 +1043,7 @@ pub fn search(c: Catalog, segs: Vec<Segment>, mut q: Query) -> Vec<Found>
         let rest = remaining_ranked(c, all, raw_scores, raw_scores[last], fallen, word_count > 1)
         let _ = g.feed(c, segs, terms.segment_files, all, rest, q, mut cache)
     }
-    g.finish(c, terms.segment_files)
+    g.finish(c, terms.segment_files, q)
 }
 
 /// Minimum length of the primary match before looking for a copied stretch.
@@ -1183,9 +1194,9 @@ priv fn picks_of(all: Tally, g: u64) -> Vec<Pick> {
 }
 
 /// Records `file` as another session with the same text, keeping each session once.
-priv fn add_also(c: Catalog, mut also: Vec<(u64, bool)>, owner_file: u64, file: u64) {
-    if same_session(c.sources[owner_file], c.sources[file]) { return }
-    let present = for (a, _) in also { if same_session(c.sources[a], c.sources[file]) { break true } } else { false }
+priv fn add_also(c: Catalog, mut also: Vec<(u64, bool)>, owner_file: u64, file: u64, q: Query) {
+    if one_result(c, owner_file, file, q) { return }
+    let present = for (a, _) in also { if one_result(c, a, file, q) { break true } } else { false }
     if !present { also.push((file, false)) }
 }
 
@@ -1340,7 +1351,7 @@ priv fn reorder(c: Catalog, segs: Vec<Segment>, all: Tally, q: Query, terms: Ter
     for k in 0..look {
         if unique == TOGETHER { break }
         let g = ranked[k].1
-        let lr = if q.within.len() == 0 { stretch_lr(all, g, only_first) } else { 0 }
+        let lr = if !q.inside() { stretch_lr(all, g, only_first) } else { 0 }
         let (dup, _) = seen.check(segs, mut cache, all, g, lr, only_first, k, true, mut u)
         if dup is .Some(rep) {
             clones.push((k, rep))
@@ -1657,7 +1668,7 @@ struct Gatherer {
 }
 
 fn Gatherer.new(sources_len: u64, q: Query) -> Gatherer {
-    let dedup = q.within.len() == 0
+    let dedup = !q.inside()
     Gatherer {
         found: [],
         full: 0,
@@ -1675,7 +1686,7 @@ fn Gatherer.new(sources_len: u64, q: Query) -> Gatherer {
 
 fn Gatherer.feed(mut s: Gatherer, c: Catalog, segs: Vec<Segment>, segment_files: Vec<Vec<u32>>, all: Tally, ranked: Vec<(f64, u64)>, q: Query, mut cache: ViewCache) -> bool needs { std.sys.Fs } {
     let most = q.per_session()
-    let dedup = q.within.len() == 0
+    let dedup = !q.inside()
     let only_first = q.only != 0
     // Commands often repeat across many blocks. Sample them only when
     // already unpacked, and keep the single-word fast path free of probes.
@@ -1692,7 +1703,7 @@ fn Gatherer.feed(mut s: Gatherer, c: Catalog, segs: Vec<Segment>, segment_files:
         let at = s.of[file]
         if at == u64.MAX {
             for k in 0..s.found.len() {
-                if same_session(c.sources[s.found[k].file], c.sources[file]) { at = k; break }
+                if one_result(c, s.found[k].file, file, q) { at = k; break }
             }
         }
         if at >= s.found.len() && at != u64.MAX { continue }
@@ -1705,7 +1716,7 @@ fn Gatherer.feed(mut s: Gatherer, c: Catalog, segs: Vec<Segment>, segment_files:
                 }
                 let lr = stretch_lr(all, g, only_first)
                 if s.seen.check(segs, mut cache, all, g, lr, only_first, 0, false, mut s.u).0 is .Some(owner) {
-                    add_also(c, mut s.found[owner].also, s.found[owner].file, file)
+                    add_also(c, mut s.found[owner].also, s.found[owner].file, file, q)
                 }
                 continue
             }
@@ -1721,24 +1732,24 @@ fn Gatherer.feed(mut s: Gatherer, c: Catalog, segs: Vec<Segment>, segment_files:
             }
             if dup_owner is .Some(owner) {
                 let old = s.found[owner].file
-                if s.found[owner].matches.len() == 1 && score >= s.found[owner].score * 0.99 && !same_session(c.sources[old], c.sources[file]) && is_fuller(c.sources[file], c.sources[old]) {
+                if s.found[owner].matches.len() == 1 && score >= s.found[owner].score * 0.99 && !one_result(c, old, file, q) && is_fuller(c.sources[file], c.sources[old]) {
                     s.found[owner].file = file
                     s.found[owner].matches[0] = Match { file, began: all.keys[g] & 4_294_967_295, score, picks: picks_of(all, g) }
                     s.of[old] = u64.MAX
                     s.of[file] = owner
                     s.copy_of[old] = owner
-                    add_also(c, mut s.found[owner].also, file, old)
+                    add_also(c, mut s.found[owner].also, file, old, q)
                     // A known copy can promote a different stretch of the owner.
                     // Its old opening may no longer be present, so finish the scan.
                     s.qt.want = 0
                 } else {
                     if s.copy_of[file] == u64.MAX { s.copy_of[file] = owner }
-                    add_also(c, mut s.found[owner].also, old, file)
+                    add_also(c, mut s.found[owner].also, old, file, q)
                 }
                 continue
             }
             at = s.found.len()
-            s.found.push(Found { file, score, matches: [], sources: [], also: [] })
+            s.found.push(Found { file, score, matches: [], sources: [], also: [], subagent: q.subagents })
             if known_copy && lr != 0 { s.seen.put(lr, h, at, g) }
         } else {
             if dedup && (s.found.len() < q.limit || s.found[at].matches.len() < most) {
@@ -1759,14 +1770,14 @@ fn Gatherer.feed(mut s: Gatherer, c: Catalog, segs: Vec<Segment>, segment_files:
     false
 }
 
-fn Gatherer.finish(mut s: Gatherer, c: Catalog, segment_files: Vec<Vec<u32>>) -> Vec<Found> {
+fn Gatherer.finish(mut s: Gatherer, c: Catalog, segment_files: Vec<Vec<u32>>, q: Query) -> Vec<Found> {
     // A forked copy that later earned its own slot on a unique stretch no longer belongs in `also`.
     let lead_files: Vec<u64> = [f.file for f in s.found]
     for f in mut s.found {
         if f.also.len() == 0 { continue }
         let kept: Vec<(u64, bool)> = []
         for (a, tw) in f.also {
-            let own_slot = for lf in lead_files { if same_session(c.sources[a], c.sources[lf]) { break true } } else { false }
+            let own_slot = for lf in lead_files { if one_result(c, a, lf, q) { break true } } else { false }
             if !own_slot { kept.push((a, tw)) }
         }
         f.also = kept
@@ -1789,7 +1800,7 @@ fn Gatherer.finish(mut s: Gatherer, c: Catalog, segment_files: Vec<Vec<u32>>) ->
         for f in mut s.found {
             if c.sources[i].session == c.sources[f.file].session {
                 if same_session(c.sources[i], c.sources[f.file]) {
-                    if i != f.file || c.sources[i].sub.len() == 0 { f.sources.push(i) }
+                    if !q.subagents && (i != f.file || c.sources[i].sub.len() == 0) { f.sources.push(i) }
                 } else if c.sources[i].session.len() > 0 { f.twin = true }
             }
             for k in 0..f.also.len() {
@@ -1811,7 +1822,7 @@ fn gather(c: Catalog, segs: Vec<Segment>, segment_files: Vec<Vec<u32>>, all: Tal
     let cache = ViewCache.new()
     defer ViewCache.close(move cache)
     let stopped = g.feed(c, segs, segment_files, all, ranked, q, mut cache)
-    (g.finish(c, segment_files), stopped)
+    (g.finish(c, segment_files, q), stopped)
 }
 
 /// Hash of each query word and its other forms to its index in `q.words`.

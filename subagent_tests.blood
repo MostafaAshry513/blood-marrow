@@ -1,0 +1,85 @@
+/// `--subagents`: each subagent as a result of its own.
+namespace marrow
+
+const PARENT: str = "a0010101-aaaa-4000-8000-000000000001"
+
+test "each subagent is a result with an id that show and --session take" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(PARENT), "${said("plan the walrus pool", session: PARENT)}${said("the walrus helpers are done", session: PARENT, role: "assistant")}")?
+        put(h.file("agent-1"), from_sub("walrus food: count the herring", PARENT, "aaaaaaaa11111111"))?
+        put(h.file("agent-2"), from_sub("walrus water: measure the salt", PARENT, "bbbbbbbb22222222"))?
+        assert h.hits(["walrus"])?.len() == 1 && h.hits(["walrus"])?[0].subagent == ""
+        let found = h.hits(["walrus", "salt", "--subagents"])?
+        assert found.len() == 2 && found[0].id == "22222222" && found[1].id == "11111111"
+        assert found[0].subagent == "bbbbbbbb22222222" && found[0].session == PARENT
+        assert found[0].passages.len() == 1 && found[0].passages[0].id == "22222222" && found[0].passages[0].line == 1
+        let out = h.run(["walrus", "salt", "--subagents"])?
+        assert out.contains("1. 22222222 walrus water: measure the salt (") && out.contains(", subagent of a0010101)") && !out.contains("plan the walrus pool")
+        assert h.run(["show", found[0].id.clone(), "1"])?.contains("measure the salt")
+        let within = h.hits(["walrus", "--session", found[0].id.clone()])?
+        assert within.len() == 1 && within[0].passages.len() == 1 && within[0].passages[0].text.contains("salt")
+    }? }
+}
+
+test "the subagents of one session" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(PARENT), said("plan the walrus pool", session: PARENT))?
+        put(h.file("b"), said("the walrus alone", session: "dddd"))?
+        put(h.file("c"), said("the walrus elsewhere", session: "cccc"))?
+        put(h.file("agent-1"), from_sub("walrus food", PARENT, "aaaaaaaa11111111"))?
+        put(h.file("agent-2"), from_sub("walrus water", PARENT, "bbbbbbbb22222222"))?
+        put(h.file("agent-3"), from_sub("walrus snow", "cccc", "cccccccc33333333"))?
+        assert h.hits(["walrus", "--subagents"])?.len() == 3
+        let found = h.hits(["walrus", "--subagents", "--session", PARENT])?
+        assert found.len() == 2
+        for x in found { assert x.session == PARENT && x.subagent != "" }
+        assert h.hits(["walrus", "--subagents", "--session", PARENT, "--limit", "1"])?.len() == 1
+        assert h.refused(["walrus", "--subagents", "--session", "dddd"])?.contains("no subagents")
+        assert h.refused(["walrus", "--subagents", "--mine"])?.contains("--mine and --subagents")
+        assert h.run(["heron", "--subagents"])?.contains("leave out --subagents")
+    }? }
+}
+
+test "commands of subagents only" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), "${said("go")}${called("c1", "feed walrus 1")}")?
+        put(h.file("agent-1"), "${from_sub("help", "a", "aaaaaaaa11111111")}${called("c2", "feed walrus 2").replace("\"sessionId\": \"a\"", "\"sessionId\": \"a\", \"isSidechain\": true, \"agentId\": \"aaaaaaaa11111111\"")}")?
+        assert h.run(["walrus", "--commands"])?.contains("feed walrus 1")
+        let out = h.run(["walrus", "--commands", "--subagents"])?
+        assert out.contains("11111111 2: ") && out.contains("feed walrus 2") && !out.contains("feed walrus 1")
+    }? }
+}
+
+test "subagents with the same text are one result that names the others" {
+    provide { Real } { at_home { mut h =>
+        let text = "the walrus swims around the northern rock every morning before the tide comes in"
+        put(h.file(PARENT), said("go", session: PARENT))?
+        put(h.file("agent-1"), from_sub(text, PARENT, "aaaaaaaa11111111"))?
+        put(h.file("agent-2"), from_sub(text, PARENT, "bbbbbbbb22222222"))?
+        let found = h.hits(["walrus", "rock", "--subagents"])?
+        assert found.len() == 1 && found[0].also.len() == 1
+        let both: Vec<str> = [found[0].id.clone(), found[0].also[0].clone()]
+        assert both.contains("11111111") && both.contains("22222222")
+    }? }
+}
+
+test "a subagent whose short id could mean another transcript is named in full" {
+    provide { Real } { at_home { mut h =>
+        let other = "b0020202-bbbb-4000-8000-000000000002"
+        put(h.file(PARENT), said("go", session: PARENT))?
+        put(h.file(other), said("sell yellow paper", session: other.clone()))?
+        put(h.file("agent-1"), from_sub("order green ribbons", PARENT, "abcdef11b0020202"))?
+        assert h.run(["ribbons", "--subagents"])?.contains("1. a0010101/abcdef11b0020202 order green ribbons")
+        assert h.run(["show", "a0010101/abcdef11b0020202", "1"])?.contains("order green ribbons")
+    }? }
+}
+
+test "subagents of a project that is left out stay out" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(PARENT), said("go", session: PARENT))?
+        put(h.file("agent-1"), from_sub("walrus food", PARENT, "aaaaaaaa11111111").replace("/tmp/demo", "/tmp/other"))?
+        assert h.hits(["walrus", "--subagents"])?.len() == 1
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert h.hits(["walrus", "--subagents"])?.len() == 0
+    }? }
+}

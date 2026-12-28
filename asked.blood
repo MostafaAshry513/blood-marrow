@@ -5,7 +5,7 @@ namespace marrow
 const SEARCHES: [str; 3] = ["search", "find", "query"]
 
 /// Options that have no value after them. Of any other, the next word is taken for its value.
-const ALONE: [str; 4] = ["--mine", "--commands", "--own", "--json"]
+const ALONE: [str; 5] = ["--mine", "--commands", "--subagents", "--own", "--json"]
 
 /// Bytes kept of one search. A longer one is a pasted text.
 const ASKED_MAX: u64 = 300

@@ -27,10 +27,15 @@ pub fn when_day(t: u32) -> str needs { std.sys.Clock } {
     w[0..w.len() - 6].clone()
 }
 
-/// Short session id for an `also` copy, prefixed with its account when different or ambiguous.
-pub fn also_id(a: Source, lead_account: str, twin: bool) -> str {
-    let aid = if a.session.len() > 0 { short_id(a) } else { id_of(a, false) }
-    if twin || a.account != lead_account { "${a.account}/$aid" } else { aid }
+/// Short ids of the copies in `also`, prefixed with their account when different or ambiguous.
+pub fn also_ids(c: Catalog, hit: Found, lead_account: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (i, twin) in hit.also {
+        let a = c.sources[i].clone()
+        let id = if a.session.len() > 0 && !hit.subagent { short_id(a) } else { id_of(a, false) }
+        out.push(if twin || a.account != lead_account { "${a.account}/$id" } else { id })
+    }
+    out
 }
 
 /// When the first and the last text of `sources` were written, 0 when that is not known.
@@ -43,28 +48,31 @@ pub fn span_of(c: Catalog, sources: Vec<u64>) -> (u32, u32) {
     (from, to)
 }
 
-/// Compact one-line session heading for search results. Returns whether the session spans multiple days.
-pub fn compact_heading(c: Catalog, sources: Vec<u64>, twin: bool, also: Vec<(u64, bool)>, mut out: std.bytes.Bytes) -> bool needs { std.sys.Clock } {
-    let s = c.sources[lead(c, sources)].clone()
-    let (from, to) = span_of(c, sources)
+/// Compact one-line heading for search results. Returns whether the session or subagent spans multiple days.
+pub fn compact_heading(c: Catalog, hit: Found, mut out: std.bytes.Bytes) -> bool needs { std.sys.Clock } {
+    let s = c.sources[lead(c, hit.sources)].clone()
+    let (from, to) = span_of(c, hit.sources)
     let last = if to > 0 { to } else { from }
     let from_d = when_day(from)
     let last_w = when(last)
     let multi = from > 0 && to > from && when_day(last) != from_d
-    out.push_str("${if twin { "${s.account}/" } else { "" }}${short_id(s)} ")
-    let title = title_of(c, sources)
+    out.push_str(if hit.subagent { sub_id(c, hit.file, hit.twin) } else { "${if hit.twin { "${s.account}/" } else { "" }}${short_id(s)}" })
+    out.push_byte(' ')
+    let title = title_of(c, hit.sources)
     if title.len() > 0 { out.push_str(title) } else { put_flat(std.bytes.of_str(asked_first(s)), 80, mut out) }
     out.push_str(" (${project_of(s.cwd)}, ${agent_name(s)}, ")
     if multi { out.push_str("$from_d-$last_w") } else { out.push_str(last_w) }
-    let subs = [i for i in sources if c.sources[i].sub.len() > 0].len() - (if s.sub.len() > 0 { 1 } else { 0 })
+    let subs = [i for i in hit.sources if c.sources[i].sub.len() > 0].len() - (if s.sub.len() > 0 { 1 } else { 0 })
     if subs > 0 { out.push_str(", $subs sub") }
+    if hit.subagent { out.push_str(", subagent of ${short_id(s)}") }
     if s.auto { out.push_str(", auto") }
-    if also.len() > 0 {
+    if hit.also.len() > 0 {
         out.push_str(", also ")
+        let also = also_ids(c, hit, s.account)
         let shown = std.num.min(3u64, also.len())
         for k in 0..shown {
             if k > 0 { out.push_str(", ") }
-            out.push_str(also_id(c.sources[also[k].0], s.account, also[k].1))
+            out.push_str(also[k])
         }
         if also.len() > shown { out.push_str(" +${also.len() - shown}") }
     }
@@ -179,6 +187,13 @@ fn names_another(c: Catalog, file: u64, id: str) -> bool {
         if fits(s.sub, id) || fits(s.session, id) || s.path.contains(id) && is_file_id(s, id) { return true }
     }
     false
+}
+
+/// The id that names a subagent, after that of its session when its own could mean another transcript.
+fn sub_id(c: Catalog, file: u64, twin: bool) -> str {
+    let s = c.sources[file].clone()
+    if !names_another(c, file, short(s.sub, true)) { return id_of(s, twin) }
+    "${if twin { "${s.account}/" } else { "" }}${short_id(s)}/${s.sub}"
 }
 
 /// The agent, and the account when the person named theirs.

@@ -141,6 +141,7 @@ pub struct Find {
     @cli.Command(help: "Only words the person typed, as dated quotes") mine: bool,
     @cli.Command(help: "Only commands and other tool calls, as a dated list") commands: bool,
     @cli.Command(last_wins: true, value_name: "ID", help: "Search inside one session; `this` is the one that is asking") session: Option<str>,
+    @cli.Command(help: "Only subagents, each as a result of its own; with --session, those of that session") subagents: bool,
     @cli.Command(help: "Include the session that is asking") own: bool,
     @cli.Command(last_wins: true, value_name: "N", help: "How many sessions (6), or texts with --mine, --commands or --session (12)") limit: Option<u64>,
     @cli.Command(help: "Print JSON") json: bool,
@@ -177,7 +178,7 @@ pub struct Listing {
 /// One session of `--json`. Times are seconds since 1970.
 @derive(std.Json)
 pub struct Hit {
-    id: str, session: str, title: str, first: str, project: str, folder: str, branch: str,
+    id: str, session: str, subagent: str, title: str, first: str, project: str, folder: str, branch: str,
     agent: str, account: str, from: u32, to: u32, path: str, passages: Vec<Passage>, also: Vec<str>,
 }
 
@@ -197,6 +198,7 @@ Search
   --mine                  only what the person typed, as dated quotes
   --commands              only commands and other tool calls, as a dated list
   --session ID            inside one session; `this` is the one that is asking
+  --subagents             only subagents, each as a result of its own; with --session, those of that session
   --own                   include the session that is asking
   --limit N               how many sessions (6); with --mine, --commands or --session, how many texts (12)
   --json                  print JSON
@@ -648,8 +650,10 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
     let q = Query.new()
     q.workers = std.os.cpu_count()
     if f.mine && f.commands { fail Refused { why: "--mine and --commands leave nothing together; use one" } }
+    if f.mine && f.subagents { fail Refused { why: "--mine and --subagents leave nothing together, since a person types only in the session itself; use one" } }
     q.only = if f.mine { 'm' } else if f.commands { 'c' } else { 0 }
-    q.limit = f.limit ?? (if q.only != 0 || f.session is .Some(_) { 12 } else { 6 })
+    q.subagents = f.subagents
+    q.limit = f.limit ?? (if q.only != 0 || f.session is .Some(_) && !f.subagents { 12 } else { 6 })
     q.now = seconds_now().to_u32()
     q.ask(asked_in(f.words))
     if f.words.len() == 0 { fail Refused { why: "say what to look for, in 6 to 12 words: marrow WORDS. To see sessions without searching: marrow list" } }
@@ -691,6 +695,7 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
             let s = c.sources[q.within[0]].clone()
             fail Refused { why: if q.account.len() > 0 && s.account != q.account { "that session is of the account ${s.account}, not ${q.account}" } else { "that session ran in ${s.cwd}, not in a folder named ${q.project}" } }
         }
+        if f.subagents && [i for i in fits_all if c.sources[i].sub.len() > 0].len() == 0 { fail Refused { why: "that session has no subagents; leave out --subagents" } }
         q.within = fits_all
         // Where the session stands among others no longer matters.
         q.own_session = ""
@@ -749,7 +754,7 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
     if found.len() > 0 {
         if q.only != 0 {
             quotes(c, segs, mut cache, found, q, most, mut u, mut out)?
-        } else if q.within.len() > 0 {
+        } else if q.inside() {
             show_within(c, segs, mut cache, found, q, mut u, mut out)?
         } else {
             show_budgeted(c, segs, mut cache, found, q, mut u, mut out)?
@@ -785,7 +790,7 @@ priv fn show_within(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, found:
     for k in 0..found.len() {
         let hit = found[k].clone()
         out.push_str("${k + 1}. ")
-        let multi = compact_heading(c, hit.sources, hit.twin, hit.also, mut out)
+        let multi = compact_heading(c, hit, mut out)
         let lead_id = id_of(c.sources[lead(c, hit.sources)], hit.twin)
         let used: Vec<(u64, u64)> = []
         for n in 0..hit.matches.len() {
@@ -796,7 +801,7 @@ priv fn show_within(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, found:
             used.push((seg, doc))
             cache.unpack(segs, seg, doc, mut u)?
             let text = passage(u.text(doc), q, slot_width(p.role, if n == 0 { 0 } else { 3 }))
-            line_of(c, segs, mut cache, seg, doc, hit.twin, lead_id, multi, mut out)?
+            line_of(c, segs, mut cache, seg, doc, hit.twin, lead_id, multi, hit.subagent, mut out)?
             out.push_str(text)
             out.push_byte('\n')
         }
@@ -887,12 +892,12 @@ priv fn show_budgeted(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, foun
     for k in 0..found.len() {
         let hit = found[k].clone()
         out.push_str("${k + 1}. ")
-        let multi = compact_heading(c, hit.sources, hit.twin, hit.also, mut out)
+        let multi = compact_heading(c, hit, mut out)
         let lead_id = id_of(c.sources[lead(c, hit.sources)], hit.twin)
         let rows = chosen[k].clone()
         rows.sort_by { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } }
         for (_, seg, doc, text) in rows {
-            line_of(c, segs, mut cache, seg, doc, hit.twin, lead_id, multi, mut out)?
+            line_of(c, segs, mut cache, seg, doc, hit.twin, lead_id, multi, hit.subagent, mut out)?
             out.push_str(text)
             out.push_byte('\n')
         }
@@ -988,6 +993,7 @@ pub fn nothing(q: Query, words: Vec<str>) -> str {
     if q.since > 0 { drop.push("--since") }
     if q.until < std.u32.MAX { drop.push("--until") }
     if q.within.len() > 0 { drop.push("--session") }
+    if q.subagents { drop.push("--subagents") }
     if q.only == 'm' { drop.push("--mine") }
     if q.only == 'c' { drop.push("--commands") }
     let less = if drop.len() > 0 { ", or leave out ${std.text.join(drop, " and ")}" } else { "" }
@@ -1025,19 +1031,13 @@ priv fn is_slip(a: str, b: str) -> bool {
 }
 
 /// Starts a result line: day when multi-day, subagent id when different from heading, line and role.
-priv fn line_of(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, seg: u64, doc: u64, twin: bool, lead_id: str, multi: bool, mut out: std.bytes.Bytes) needs { std.sys.Clock, std.sys.Fs } fails { Damaged } {
+priv fn line_of(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, seg: u64, doc: u64, twin: bool, lead_id: str, multi: bool, own: bool, mut out: std.bytes.Bytes) needs { std.sys.Clock, std.sys.Fs } fails { Damaged } {
     let d = cache.doc(segs, seg, doc)?
     let id = id_of(c.sources[d.file], twin)
     out.push_str("  ")
     if multi { out.push_str("${when_day(d.at)} ") }
-    if id != lead_id { out.push_str("$id ") } else if c.sources[d.file].sub.len() > 0 {
-        // A heading without a main file still names the parent, not its leading helper.
-        let s = c.sources[d.file].clone()
-        if names_another(c, d.file, short(s.sub, true)) {
-            if twin { out.push_str("${s.account}/") }
-            out.push_str("${short_id(s)}/${s.sub} ")
-        } else { out.push_str("$id ") }
-    }
+    // A heading without a main file still names the parent, not its leading helper.
+    if id != lead_id { out.push_str("$id ") } else if c.sources[d.file].sub.len() > 0 && !own { out.push_str("${sub_id(c, d.file, twin)} ") }
     out.push_str("${d.line} ${role_name(d.role)}: ")
 }
 
@@ -1072,11 +1072,10 @@ priv fn as_hit(c: Catalog, segs: Vec<Segment>, mut cache: ViewCache, hit: Found,
             id: id_of(c.sources[d.file], hit.twin), path: c.sources[d.file].path.clone(), line: d.line, at: d.at, role: role_name(d.role), text: passage(u.text(doc), q, 400)
         })
     } }
-    let also: Vec<str> = [also_id(c.sources[i], s.account, tw) for (i, tw) in hit.also]
     Hit {
-        id: id_of(s, hit.twin), session: s.session.clone(), title: title_of(c, hit.sources), first: s.first.clone(),
+        id: id_of(s, hit.twin), session: s.session.clone(), subagent: s.sub.clone(), title: title_of(c, hit.sources), first: s.first.clone(),
         project: project_of(s.cwd), folder: s.cwd.clone(), branch: s.branch.clone(), agent: s.agent.name(),
-        account: s.account.clone(), from: s.from, to: s.to, path: s.path.clone(), passages, also
+        account: s.account.clone(), from: s.from, to: s.to, path: s.path.clone(), passages, also: also_ids(c, hit, s.account)
     }
 }
 
@@ -1891,7 +1890,7 @@ pub struct Files {}
 pub struct Stats {}
 
 const FIND_VALUE_FLAGS: [str; 7] = ["--days", "--since", "--until", "--project", "--account", "--session", "--limit"]
-const FIND_BOOL_FLAGS: [str; 4] = ["--mine", "--commands", "--own", "--json"]
+const FIND_BOOL_FLAGS: [str; 5] = ["--mine", "--commands", "--subagents", "--own", "--json"]
 const SHOW_VALUE_FLAGS: [str; 1] = ["--around"]
 const SHOW_BOOL_FLAGS: [str; 1] = ["--mine"]
 

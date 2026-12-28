@@ -100,7 +100,7 @@ Marrow keeps working in a folder that EFS encrypts, and what it writes there is 
 
 **It ranks stretches of work.** A stretch usually runs from one request of yours to the next: what you asked, what the agent did, and what it said at the end. A long run of work without a new request is split after 150 messages and tool calls. In the transcript of a subagent, or of a session that a script started, a new stretch begins with each brief. A single line is too short to rank well, and a whole session can cover twenty subjects. What you typed counts most, then what the agent wrote, then commands, then their output. In a message of more than 1,500 bytes, each word counts for less, because most of such a message was usually pasted.
 
-**Not every word has to fit.** A stretch does better the more of your words it covers, and better still if they stand close together, within about 600 bytes. The project, the title and the first request of a session count too, since people name those things once and then stop repeating them. That's why eight or ten words work better than two.
+**Not every word has to fit.** A stretch does better the more of your words it covers, and better still if they stand close together, within about 600 bytes. The project, the title and the first request of a session count too, since people name those things once and then stop repeating them. That's why eight or ten words work better than two. Inside one session, with `--session`, each text is ranked on its own.
 
 **It drops most tool output.** Most of a transcript is tool output, repeated context and wrapping. Marrow drops nearly all of that while reading, masks what looks like a password or key, and packs the rest. The table under [What it keeps](#what-it-keeps) says exactly what stays.
 
@@ -120,6 +120,8 @@ Marrow keeps working in a folder that EFS encrypts, and what it writes there is 
 [sandbox_workspace_write]
 writable_roots = ["/Users/sam/.marrow"]
 ```
+
+**A session had many subagents, and I want to know which one did it.** A session is one result, however many subagents it had. Add `--subagents` to get each of them as a result with its own id, or `--subagents --session ID` for those of one session. Then `marrow WORDS --session` with the id of a subagent searches only that one.
 
 **A session is missing.** `marrow index` checks everything again and names the files it could not read. A search leaves out the session that is asking, unless you add `--own`.
 
