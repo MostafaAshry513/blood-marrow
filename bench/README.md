@@ -64,7 +64,7 @@ With all tools, each set takes about 3 hours on an M4 Max. Most of that is funes
 
 | Tool | Version | Path | Also needs |
 |---|---|---|---|
-| Marrow | 0.1.0 | `tools/marrow` | |
+| Marrow | 0.5.0; 0.1.0 for the 36 and the 60 questions and the times | `tools/marrow` | |
 | [memex](https://github.com/nicosuave/memex/releases) | 0.41.1 | `tools/memex/memex` | |
 | [funes](https://github.com/huggingface/funes/releases) | 1.15.0 | `tools/funes/funes` | `jq`, and [funes-integrations](https://github.com/huggingface/funes-integrations) (we used commit `30837b3`) in `tools/funes/integrations` |
 | [cass](https://github.com/Dicklesworthstone/coding_agent_session_search/releases) | 0.12.0 | `tools/cass/cass` | |
@@ -145,6 +145,8 @@ python3 agents.py data tools out-harder-haiku --questions harder.jsonl --model h
 
 `results/harder/` has every answer and grade, one folder per model.
 
+**Marrow answered again.** On 28 December 2026, Marrow 0.5.0 answered the 80 questions three times with each model. Before these runs we decided that the middle one by right answers counts. `marrow.json` is that run, `marrow-run-2.json` and `marrow-run-3.json` are the other two, and `marrow-0.1.0.json` is the first round. The other tools were not run again.
+
 ### The older models answered twice
 
 Claude Code tells the model the address of the account that is signed in. The public sessions show other people's names, so in our first round the four older or smaller models sometimes searched for that account, or said that the sessions weren't the person's own, and gave up. In real use the sessions are the person's own, so this was a fault of the test. It hardly touched Marrow and hurt others more.
@@ -153,7 +155,7 @@ For the second round we added one sentence to the question, the same for every t
 
 | Right, of 80: first → second round | Haiku 4.5 | Opus 4.5 | Sonnet 4.6 | Haiku 5.5 |
 |---|--:|--:|--:|--:|
-| **Marrow** | 37 → 35 | 46 → 48 | 48 → 48 | 48 → 50 |
+| **Marrow** 0.1.0 | 37 → 35 | 46 → 48 | 48 → 48 | 48 → 50 |
 | funes | 41 → 38 | 54 → 50 | 44 → 51 | 53 → 57 |
 | memex | 33 → 32 | 37 → 44 | 43 → 40 | 41 → 53 |
 | claude-history | 32 → 27 | 37 → 39 | 42 → 35 | 38 → 40 |
@@ -163,7 +165,7 @@ For the second round we added one sentence to the question, the same for every t
 
 deja-vu and ctx joined the comparison on 24 December, after all this. They answered once with each model, and the four older or smaller models got the sentence.
 
-Sonnet 5.6 and Opus 5.6 answered once, without the sentence. They searched for the account in at most 2 of the 80 questions with any tool.
+Sonnet 5.6 and Opus 5.6 answered without the sentence. They searched for the account in at most 2 of the 80 questions with any tool.
 
 ## What is measured
 
@@ -190,16 +192,16 @@ funes prints six times as much per search as Marrow, so "answer shown" compares 
 
 | | 240 questions: answer shown, tokens | Our 72 |
 |---|---|---|
-| Marrow, as it is | 48%, 790 | 33%, 740 |
-| Marrow, `--limit 100` | 48%, 3,790 | 33%, 3,750 |
-| Marrow, first hit opened | 58%, 1,600 | 42%, 1,290 |
-| Marrow, first four hits opened | 63%, 4,270 | 46%, 3,290 |
-| Marrow, all six opened | 64%, 6,060 | 49%, 4,690 |
+| Marrow, as it is | 50%, 800 | 39%, 750 |
+| Marrow, `--limit 100` | 50%, 3,800 | 39%, 3,710 |
+| Marrow, first hit opened | 59%, 1,640 | 47%, 1,280 |
+| Marrow, first four hits opened | 65%, 4,290 | 50%, 3,260 |
+| Marrow, all six opened | 66%, 6,100 | 53%, 4,690 |
 | funes, as it is | 75%, 4,830 | 69%, 3,630 |
 
 So funes shows the answer more often with the same amount of text, too. All rows use 6 to 12 words. funes with less text has not been measured yet; `budget.py` can do it.
 
-Marrow prints 6 sessions. With a higher `--limit` it adds more, but only one line for each, so the answer isn't shown more often. On the 240 there are 44 questions where funes shows the answer and Marrow doesn't after four hits are opened, and 15 the other way round. In nearly all of the 44, the answer stands in what a person or an agent wrote, which Marrow keeps whole, and in 29 Marrow had the right session first. In those 29, the answer stood in a message that Marrow had shown a piece of 7 times, 1 or 2 messages away 5 times, 3 to 10 away 5 times and further away 12 times. So Marrow often finds the right session and shows the wrong part of it.
+Marrow prints 6 sessions. With a higher `--limit` it adds more, but only one line for each, so the answer isn't shown more often. With 0.1.0, there are 44 of the 240 questions where funes shows the answer and Marrow doesn't after four hits are opened, and 15 the other way round. In nearly all of the 44, the answer stands in what a person or an agent wrote, which Marrow keeps whole, and in 29 Marrow had the right session first. In those 29, the answer stood in a message that Marrow had shown a piece of 7 times, 1 or 2 messages away 5 times, 3 to 10 away 5 times and further away 12 times. So Marrow often finds the right session and shows the wrong part of it.
 
 ## The agent test
 

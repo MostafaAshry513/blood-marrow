@@ -28,7 +28,7 @@ https://github.com/user-attachments/assets/b488e310-0d0b-4f8f-8124-194066891e87
 
 | | Right, of 80 | Tokens per answer | Search time | Index size | Time to build index | Program size |
 |---|--:|--:|--:|--:|--:|--:|
-| **Marrow** | **76** | **6,300** | **0.12 s** | 2.2 GB | **22–69 s** | **2.3 MB** |
+| **Marrow** | **76** | **5,300** | **0.12 s** | 2.2 GB | **22–69 s** | **3.0 MB** |
 | [funes](https://github.com/huggingface/funes) | **76** | 16,900 | 4.4 s | 23 GB | 5.6 h | 194 MB |
 | [ctx](https://github.com/ctxrs/ctx) | **76** | 17,800 | 0.18 s | 20 GB | 9 min | 191 MB |
 | [cass](https://github.com/Dicklesworthstone/coding_agent_session_search) ³ | 75 | 23,100 | 0.81 s | 29 GB | 44 min | 76 MB |
@@ -140,7 +140,7 @@ What [Blood](https://github.com/anomalyco/blood) adds:
 - **It starts right away.** Blood compiles to a native program without a garbage collector. Marrow starts in about 4 ms, so it doesn't need a server in the background.
 - **It reads the index in place.** Marrow maps the index tables from disk and uses them without copying. The compiler refuses code that still uses a table after its file is closed. A search of the 2.2 GB index takes about 170 MB of memory.
 - **Doing two things at once is one line.** `all { Catalog.load(home)?, look(...) }` loads the list of transcripts while it looks for new ones, and waits for both. Splitting the scoring over the cores is one call too.
-- **The standard library has the rest.** Compression, hashing and a JSON reader that walks a line without allocating memory are built in. Marrow has no other dependencies and is one 2.3 MB file.
+- **The standard library has the rest.** Compression, hashing and a JSON reader that walks a line without allocating memory are built in. Marrow has no other dependencies and is one 3.0 MB file.
 
 ## Good to know
 

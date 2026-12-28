@@ -31,25 +31,25 @@ Marrow takes 0.12 s a search with a 2.2 GB index. The band also passes through t
 
 The same three models and 80 questions, one line per tool. Left is fewer tokens read from the tool on the median question, on a log scale.
 
-Every point on the frontier is Marrow. With Opus 5.6, the agent read 6,300 tokens with Marrow and 11,900 to 24,100 with the others.
+Every point on the frontier is Marrow. With Opus 5.6, the agent read 5,300 tokens with Marrow and 11,900 to 24,100 with the others.
 
 ## Other models
 
-Weaker models do worse with every tool. On the four older or smaller ones (Haiku 4.5, Opus 4.5, Sonnet 4.6 and Haiku 5.5), funes did best, 2 to 7 answers ahead of Marrow; on Sonnet 5.6 and Opus 5.6, the tools are close. In a separate test without an agent, on 240 questions by Hugging Face, who make funes, one funes search shows the answer 75% of the time vs. 48% for Marrow. With Marrow, the agent more often searches again or opens the session.
+Weaker models do worse with every tool. On the four older or smaller ones (Haiku 4.5, Opus 4.5, Sonnet 4.6 and Haiku 5.5), funes did best, with 196 of 320 right vs. 185 for Marrow; on Sonnet 5.6 and Opus 5.6, the tools are close. In a separate test without an agent, on 240 questions by Hugging Face, who make funes, one funes search shows the answer 75% of the time vs. 50% for Marrow. With Marrow, the agent more often searches again or opens the session.
 
 ## Everyday use
 
-Opus also answered 60 questions taken from real searches that agents had made in the 50,909 transcripts. Marrow got 51 right, ctx and grep alone 53, funes and memex 52, cass 50, deja-vu 48, claude-history 46 and episodic-memory 45. Answers took 10,000 tokens with Marrow and 15,000 to 32,000 with the others.
+Opus also answered 60 questions taken from real searches that agents had made in the 50,909 transcripts. Marrow 0.1.0 got 51 right, ctx and grep alone 53, funes and memex 52, cass 50, deja-vu 48, claude-history 46 and episodic-memory 45. Answers took 10,000 tokens with Marrow and 15,000 to 32,000 with the others.
 
 ## How we measured
 
 ### Answers, tokens and cost
 
-Claude Opus 5.6 answered 80 questions about 872 public sessions, one tool at a time. The gaps in right answers are small enough to be chance. Tokens are what the agent read from the tool on the median question. At list prices, answers averaged 14 cents with Marrow and 29 to 59 cents with the others.
+Claude Opus 5.6 answered 80 questions about 872 public sessions, one tool at a time. Marrow 0.5.0 answered them three times and got 75, 76 and 77 right; tables and charts show the middle run. The other tools answered once. The gaps in right answers are small enough to be chance. Tokens are what the agent read from the tool on the median question. At list prices, answers averaged 14 cents with Marrow and 29 to 59 cents with the others.
 
 ### Time and size
 
-Time and size are from one person's 50,909 transcripts (10 GB) on an Apple M4 Max. Many of the originals are gone, so the transcripts were restored from Marrow's index with long tool outputs truncated; every tool read the same files. ctx and deja-vu were timed later the same day, when the Mac was somewhat busier.
+Time and size are from one person's 50,909 transcripts (10 GB) on an Apple M4 Max. Many of the originals are gone, so the transcripts were restored from Marrow's index with long tool outputs truncated; every tool read the same files. ctx and deja-vu were timed later the same day, when the Mac was somewhat busier. Marrow was timed in version 0.1.0; 0.5.0 [is as fast](comparison.md#on-a-large-history).
 
 ### Who ran it, and how to repeat it
 
