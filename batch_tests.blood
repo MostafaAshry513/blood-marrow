@@ -1,0 +1,91 @@
+/// `marrow batch`: many requests in one run.
+namespace marrow
+
+/// Runs `marrow batch` with `input` on its standard input.
+priv fn Home.batched(h: Home, input: str) -> Ran needs { Outside } fails { std.Malformed } {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", h.path)
+        std.sys.Env.Test.set("MARROW_HOME", h.path)
+        std.sys.Stdio.Capture.feed(input)
+        let code = marrow.run(["batch"])
+        Ran { code, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+priv fn asks(all: Vec<Vec<str>>) -> str {
+    let out = ""
+    for k in 0..all.len() { out.push("${std.json.encode(Request { id: "r$k", args: all[k].clone() })}\n") }
+    out
+}
+
+priv fn Home.answers_of(h: Home, all: Vec<Vec<str>>) -> Vec<Reply>
+    needs { Outside, std.test.Asserts } fails { std.Malformed, std.json.Bad } {
+    let r = h.batched(asks(all))?
+    std.test.assert_msg(r.code == 0, "marrow batch ended with ${r.code}: ${r.err}")
+    [std.json.decode<Reply>(l.clone())? for l in r.out.lines() if l.len() > 0]
+}
+
+test "a batch answers as single runs do, in the same order" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), "${said("the walrus sings about kettles", session: "aaaa1111")}${said("password=hunter2hunter2 for the walrus", Who { role: "assistant", session: "aaaa1111" })}")?
+        put(h.file("two"), said("a heron flies over kettles", session: "bbbb2222"))?
+        let all: Vec<Vec<str>> = [["walrus", "kettles"], ["--json", "kettles"], ["show", "aaaa1111", "2", "--around", "0"], ["show", "aaaa1111", "2", "--around", "0"], ["show", "bbbb2222"],
+            ["nothing", "like", "it"], ["--mine", "heron"], ["--session", "aaaa1111", "walrus"], ["show", "cccc3333", "1"], ["--limit", "0", "walrus"], ["list", "view", "kettles"], ["--limit"]]
+        let got = h.answers_of(all)?
+        assert got.len() == all.len()
+        for k in 0..all.len() {
+            let one = h.ran(all[k])?
+            assert got[k].id == "r$k" && got[k].status == one.code.to_u64() && got[k].out == one.out && got[k].err == one.err
+        }
+        assert got[2].out.contains("[secret]") && !got[2].out.contains("hunter2")
+        assert got[8].status == 1 && got[9].status == 1 && got[0].status == 0
+    }? }
+}
+
+test "a request that makes no sense or would change something leaves the others alone" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("the walrus sings", session: "aaaa1111"))?
+        let wrong: Vec<Vec<str>> = [["forget", "aaaa1111", "--yes"], ["index", "--fresh"], ["setup"], ["batch"], ["import", "/tmp"], ["raw", "aaaa1111", "1"], []]
+        for args in wrong {
+            let got = h.answers_of([args.clone(), ["walrus"]])?
+            assert got.len() == 2 && got[0].id == "r0" && got[0].status == 1 && got[0].err.contains("only search and show") && got[0].out == ""
+            assert got[1].status == 0 && got[1].out.contains("walrus")
+        }
+        for line in ["walrus", "[]", "{\"id\": \"a\"}", "{\"id\": 3, \"args\": [\"walrus\"]}", "{\"id\": \"a\", \"args\": \"walrus\"}"] {
+            let r = h.batched("$line\n\n${asks([["walrus"]])}")?
+            let got = [std.json.decode<Reply>(l.clone())? for l in r.out.lines() if l.len() > 0]
+            assert r.code == 0 && got.len() == 2 && got[0].status == 1 && got[0].err.contains("line 1 is not a request") && got[1].status == 0
+        }
+    }? }
+}
+
+test "a batch reads what is new and keeps to what was forgotten and excluded" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("the walrus sings", session: "aaaa1111"))?
+        assert h.answers_of([["walrus"]])?[0].out.contains("walrus")
+        put(h.file("two"), said("a new walrus", session: "bbbb2222"))?
+        put(h.file("three"), said("a hidden walrus", session: "cccc3333").replace("/tmp/demo", "/tmp/secret"))?
+        put("${h.path}/exclude", "/tmp/secret")?
+        let got = h.answers_of([["--json", "walrus"], ["show", "bbbb2222", "1"], ["show", "cccc3333", "1"]])?
+        assert got[0].out.contains("bbbb2222") && got[0].out.contains("aaaa1111") && !got[0].out.contains("cccc3333")
+        assert got[1].out.contains("a new walrus") && got[2].status == 1 && !got[2].out.contains("hidden")
+        let _ = h.run(["forget", "aaaa1111", "--yes"])?
+        got = h.answers_of([["--json", "walrus"], ["show", "aaaa1111", "1"]])?
+        assert !got[0].out.contains("aaaa1111") && got[0].out.contains("bbbb2222") && got[1].status == 1
+    }? }
+}
+
+test "a batch has a size" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("the walrus sings", session: "aaaa1111"))?
+        let many: Vec<Vec<str>> = [["walrus"] for _ in 0..BATCH_MOST]
+        assert h.answers_of(many)?.len() == BATCH_MOST
+        many.push(["walrus"])
+        let one = h.batched("\u{FEFF}${asks([["walrus"]]).trim()}\r\n")?
+        assert one.out.contains("the walrus sings") && one.out.contains("\"status\":0")
+        for (input, why) in [(asks(many), "at most 200 requests"), ("", "no requests"), ("\n \n", "no requests"), (asks([["walrus ".repeat(BATCH_BYTES / 7 + 1)]]), "at most 1000000 bytes")] {
+            let r = h.batched(input)?
+            assert r.code == 1 && r.out == "" && r.err.contains(why)
+        }
+    }? }
+}

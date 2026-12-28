@@ -100,6 +100,22 @@ An agent running as you can still read anything you can.
 
 Marrow keeps working in a folder that EFS encrypts, and what it writes there is encrypted too. A [test on Windows](../.github/try-efs.ps1) checks this for every change.
 
+## Use it from a program
+
+A program that asks for many things at once can send them in one run. `marrow batch` reads requests from standard input, one JSON object on each line. `args` holds what you would type after `marrow`:
+
+```bash
+marrow batch <<'END'
+{"id": "a", "args": ["--json", "--limit", "5", "webhook retry limit"]}
+{"id": "b", "args": ["show", "1f0c9a52", "2", "--around", "0"]}
+END
+```
+
+Each request gets one line back, in the same order: `{"id", "status", "out", "err"}`. `out` is what the single command would print, `err` is what it would say about a problem, and `status` is 0 if it worked. A request that fails doesn't stop the others.
+
+- A batch can only search and `show`. It can have up to 200 requests and 1 MB.
+- Marrow reads new transcripts once, before the first request. Your `exclude` and `include` lists and forgotten sessions count for every request.
+
 ## How it works
 
 **It ranks stretches of work.** A stretch usually runs from one request of yours to the next: what you asked, what the agent did, and what it said at the end. A long run of work without a new request is split after 150 messages and tool calls. In the transcript of a subagent, or of a session that a script started, a new stretch begins with each brief. A single line is too short to rank well, and a whole session can cover twenty subjects. What you typed counts most, then what the agent wrote, then commands, then their output. In a message of more than 1,500 bytes, each word counts for less, because most of such a message was usually pasted.

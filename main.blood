@@ -222,6 +222,7 @@ Look after it
   marrow import DIR       read copies of transcripts, such as an unpacked backup
   marrow stats            what is stored
   marrow files            every transcript as a line of JSON, for scripts
+  marrow batch            answer many searches and `show` calls in one run, for programs
   marrow forget ID...     take a session out of the index for good. Without --yes it only shows what would go
   marrow forget --deleted show missing transcripts and their text counts. Add --yes to take them out
   marrow --version
@@ -407,7 +408,7 @@ fn how_long(seconds: u64) -> str {
 
 /// The catalog as it is after reading what is new. When another run is busy with that, or nothing can be
 /// written, there is none, and the index is used as it is.
-priv fn current(home: str, skip_removal: bool = false) -> Option<Catalog>
+fn current(home: str, skip_removal: bool = false) -> Option<Catalog>
     needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
     try { return match update(home, .Quick, Copies {}, Removal { skip: skip_removal })? { .Some(r) => .Some(r.1), .None => .None } } catch {
         std.sys.IoError { kind, path } => {
@@ -1860,7 +1861,7 @@ priv fn stats(home: str) needs { Machine, std.tasks.Tasks } fails { std.sys.IoEr
 fn args_after(args: Vec<str>) -> Vec<str> { [(args[k].clone()) for k in 1..args.len()] }
 
 /// The commands, all but `help` and `setup`, which `is_setup` knows.
-const COMMANDS: [str; 9] = ["show", "list", "raw", "index", "import", "files", "stats", "again", "forget"]
+const COMMANDS: [str; 10] = ["show", "list", "raw", "index", "import", "files", "stats", "again", "forget", "batch"]
 
 /// Whether `name` is that of a command. Anything else after `marrow` is a search.
 fn is_command(name: str) -> bool {
@@ -1873,7 +1874,7 @@ fn is_command(name: str) -> bool {
 fn is_search(args: Vec<str>) -> bool {
     if args.len() < 3 || args[1].starts_with("-") || args[2].starts_with("-") { return false }
     let c = args[0].clone()
-    if c == "list" || c == "files" || c == "index" || c == "stats" || c == "import" || c == "help" { return true }
+    if c == "list" || c == "files" || c == "index" || c == "stats" || c == "import" || c == "batch" || c == "help" { return true }
     // An id has a digit in it, or nothing but the letters of a hexadecimal number.
     (c == "show" || c == "raw" || c == "forget") && !(for b in std.bytes.of_str(lowered(args[1])) { if b < 'a' || b > 'z' { break true } } else { false }) &&
         (for b in std.bytes.of_str(lowered(args[1])) { if b > 'f' { break true } } else { false }) && (c == "forget" || (std.num.parse_u64(args[2]) ?? 0) == 0)
@@ -1979,8 +1980,8 @@ priv fn note_foreign(foreign: Vec<str>) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(out.to_str() ?? "")
 }
 
-/// Does what `args` ask.
-priv fn answer(typed: Vec<str>)
+/// Does what `args` ask. Without `look`, a search or `show` takes the index as it is.
+priv fn answer(typed: Vec<str>, look: bool)
     needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused, cli.Usage } {
     let home = marrow_home()
@@ -1997,7 +1998,7 @@ priv fn answer(typed: Vec<str>)
         let (rewritten, foreign) = keep_foreign_flags(args, FIND_VALUE_FLAGS, FIND_BOOL_FLAGS, 1)
         let f = cli.parse<marrow.Find>(rewritten)?
         note_foreign(foreign)
-        find(home, current(home)?, f)?
+        find(home, if look { current(home)? } else { .None }, f)?
         return
     }
     let rest = args_after(args)
@@ -2034,7 +2035,7 @@ priv fn answer(typed: Vec<str>)
         let (rewritten, foreign) = keep_foreign_flags(rest, SHOW_VALUE_FLAGS, SHOW_BOOL_FLAGS, 2)
         let s = cli.parse<marrow.Show>(rewritten)?
         note_foreign(foreign)
-        show(home, current(home)?, s)?
+        show(home, if look { current(home)? } else { .None }, s)?
         return
     }
     if args[0] == "raw" { let r = cli.parse<marrow.Raw>(rest)?; raw(home, current(home)?, r)?; return }
@@ -2058,6 +2059,7 @@ priv fn answer(typed: Vec<str>)
         return
     }
     if args[0] == "again" { let a = cli.parse<marrow.Again>(rest)?; again(home, current(home)?, a)?; return }
+    if args[0] == "batch" { let _ = cli.parse<marrow.Batch>(no_words("batch", rest)?)?; batch(home)?; return }
     if args[0] == "stats" {
         let _ = cli.parse<marrow.Stats>(no_words("stats", rest)?)?
         if kind_at(home)? is .Older || deletion_setting(home)? is .Some(_) || note_at(home, REMOVING)? is .Ours { let _ = current(home)? }
@@ -2071,12 +2073,12 @@ priv fn answer(typed: Vec<str>)
     let (rewritten, foreign) = keep_foreign_flags(args, FIND_VALUE_FLAGS, FIND_BOOL_FLAGS, 1)
     let f = cli.parse<marrow.Find>(rewritten)?
     note_foreign(foreign)
-    find(home, current(home)?, f)?
+    find(home, if look { current(home)? } else { .None }, f)?
 }
 
 /// Does what `args` ask and says what went wrong. Gives the exit status.
-pub fn run(args: Vec<str>) -> u8 needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } {
-    try { answer(args)?; 0u8 } catch {
+pub fn run(args: Vec<str>, look: bool = true) -> u8 needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } {
+    try { answer(args, look)?; 0u8 } catch {
         marrow.Refused { why } => { warn("$why"); 1u8 },
         std.sys.IoError { kind, path } => { warn("${kind.message()}: $path"); 1u8 },
         std.Malformed { .. } => { warn("a stored file is damaged; run marrow index --fresh"); 2u8 },

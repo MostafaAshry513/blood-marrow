@@ -1,0 +1,70 @@
+/// `marrow batch`: several searches and `show` calls in one run, for programs that would start marrow
+/// again and again.
+namespace marrow
+
+/// `marrow batch`: answers searches and `show` calls from standard input, for programs. Each line is one request, such as {"id": "a", "args": ["--json", "words to find"]}, where `args` is what would follow `marrow`. Each answer is one line with `id`, `status`, `out` and `err`, in the same order. New transcripts are read once, before the first.
+@derive(Copy, cli.Command)
+@cli.Command(name: "marrow batch")
+pub struct Batch {}
+
+const BATCH_MOST: u64 = 200
+const BATCH_BYTES: u64 = 1_000_000
+
+/// What a line asks: the words and options that would follow `marrow`.
+@derive(std.Json)
+struct Request { id: str, args: Vec<str> }
+
+/// What came of it: the exit status, and what marrow would have printed.
+@derive(std.Json)
+struct Reply { id: str, status: u64, out: str, err: str }
+
+/// Whether a request may ask this. Only what reads the index can.
+fn in_batch(args: Vec<str>) -> bool {
+    args.len() > 0 && (args[0] == "show" || !is_command(args[0]) || args[0] == "setup" && !is_setup(args) || args[0] != "setup" && is_search(args))
+}
+
+/// The lines of standard input that say something, each with its number.
+priv fn requests() -> Vec<(u64, str)> needs { std.sys.Stdio } fails { std.sys.IoError, marrow.Refused } {
+    let how = "one JSON object on each line, such as {\"id\": \"a\", \"args\": [\"words to find\"]}"
+    if std.sys.Stdio.is_tty(0) { fail Refused { why: "batch reads requests from standard input, $how" } }
+    let given = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut given)? > 0 {
+        if given.len() > BATCH_BYTES { fail Refused { why: "a batch can have at most $BATCH_BYTES bytes; send the rest in another" } }
+    }
+    let text = given.to_str() catch { _ => fail Refused { why: "the requests are not UTF-8 text" } }
+    let out: Vec<(u64, str)> = []
+    let n: u64 = 0
+    // PowerShell can put a mark before what it pipes.
+    if text.starts_with("\u{FEFF}") { text = text[3..text.len()].clone() }
+    for l in text.lines() {
+        n += 1
+        if l.trim().len() > 0 { out.push((n, l.trim().clone())) }
+    }
+    if out.len() == 0 { fail Refused { why: "no requests came on standard input. batch reads $how. To search for the word: marrow -- batch" } }
+    if out.len() > BATCH_MOST { fail Refused { why: "a batch can have at most $BATCH_MOST requests, not ${out.len()}; send the rest in another" } }
+    out
+}
+
+/// Answers the requests on standard input. What is new is read once, before the first of them.
+fn batch(home: str)
+    needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
+    let all = requests()?
+    let _ = current(home)?
+    for (n, line) in all {
+        let r = std.json.decode<Request>(line) catch { _ => {
+            say_reply(Reply { id: "", status: 1, out: "", err: "marrow: line $n is not a request such as {\"id\": \"a\", \"args\": [\"words to find\"]}\n" })?
+            continue
+        } }
+        if !in_batch(r.args) {
+            say_reply(Reply { id: r.id, status: 1, out: "", err: "marrow: a batch can only search and show\n" })?
+            continue
+        }
+        let done = provide { std.sys.Stdio.Capture } {
+            let status = run(r.args, false).to_u64()
+            Reply { id: r.id.clone(), status, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+        }
+        say_reply(done)?
+    }
+}
+
+priv fn say_reply(r: Reply) needs { std.sys.Stdio } fails { std.sys.IoError } { say("${std.json.encode(r)}\n")? }
