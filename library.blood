@@ -84,7 +84,7 @@ pub struct Added { files: u64 = 0, lines: u64 = 0, bad: u64 = 0, docs: u64 = 0, 
 /// Texts in one stretch of work before the next begins, when no new request arrives first.
 const STRETCH: u64 = 150
 /// New bytes that make it worth reading on several cores.
-const PARALLEL_FROM: u64 = 50_000_000
+const PARALLEL_FROM: u64 = 8_000_000
 /// So many files make it worth it too, however small they are. On Windows a virus scanner holds up the first
 /// opening of each new file for some milliseconds, and EFS adds to that.
 const MANY_FILES: u64 = 64
