@@ -1601,9 +1601,15 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
     let groups: Vec<Vec<u64>> = []
     let by_id: Map<str, u64> = Map.new()
     for id in ids { by_id.insert(id.clone(), groups.len()); groups.push([]) }
+    // Forgetting takes a whole session, and one of these is in use for itself.
+    let used: Set<str> = Set.new()
     if f.excluded {
+        for i in 0..where.len() { if !c.sources[i].dead && where[i] == .Alone { used.insert(whole_id(c.sources[i])) } }
+        if used.len() > 0 {
+            warn("${counted(used.len(), "session")} can't be removed this way, because a subagent of ${if used.len() == 1 { "it" } else { "them" }} counts by its own folder. To remove ${if used.len() == 1 { "it" } else { "them" }}, delete $home/$BY_OWN first")
+        }
         for i in 0..where.len() {
-            if c.sources[i].dead { continue }
+            if c.sources[i].dead || used.contains(whole_id(c.sources[i])) { continue }
             if where[i] == .Unknown { c.check.add(c.sources[i].agent) }
             if where[i] != .Excluded { continue }
             let id = whole_id(c.sources[i])
@@ -1624,7 +1630,7 @@ priv fn forget(home: str, move have: Option<Catalog>, f: Forget)
             groups[k].push(i)
         }
     }
-    if f.excluded && ids.len() == 0 { say("There are no sessions of the excluded projects in this index. Nothing was forgotten\n")?; return }
+    if f.excluded && ids.len() == 0 { say("${if used.len() == 0 { "There are no sessions of the excluded projects in this index. " } else { "" }}Nothing was forgotten\n")?; return }
     if f.excluded && !f.yes {
         let take = Vec.filled(c.sources.len(), false)
         for g in groups { for i in g { take[i] = true } }
@@ -1716,6 +1722,7 @@ priv fn raw(home: str, move have: Option<Catalog>, r: Raw)
         if note.len() > 0 { warn("$note") }
     }
     let s = c.sources[at].clone()
+    if s.alone { fail Refused { why: "only what this subagent wrote itself is included, and an original line could hold more; use marrow show" } }
     if !std.sys.Fs.exists(s.path)? { fail Refused { why: "the transcript is no longer at ${s.path}; use marrow show" } }
     if !is_same(s)? { fail Refused { why: "the transcript at ${s.path} is not the one that was read any more; use marrow show" } }
     let out = std.bytes.Bytes.new()

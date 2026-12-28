@@ -18,6 +18,22 @@ pub struct ProjectFolder {
     path: str, spelling: str, line: u64, leaf: str, encoded: str, trees: Vec<str>
     /// From `include`: what no such folder holds is left out. Otherwise from `exclude`, which wins.
     only: bool = false
+    /// The person lets Codex subagents count by their own folder. The same on every line.
+    by_own: bool = false
+}
+
+/// Holds `yes` when a Codex subagent counts by the folder it worked in, whatever its parent is.
+const BY_OWN: str = "codex-subagents-by-folder"
+
+/// Whether the file `name` holds just `yes`. Anything else in it is a mistake that must not pass for either.
+priv fn says_yes(name: str) -> bool needs { std.sys.Fs } fails { marrow.Refused } {
+    let problem = Refused { why: "write just yes in $name, or remove that file" }
+    let kind = entry_kind(name) catch { _ => fail problem }
+    let .Some(k) = kind else { return false }
+    if !(k is .File) { fail problem }
+    let text = settings(name) catch { _ => fail problem }
+    if text.trim() != "yes" { fail problem }
+    true
 }
 
 /// A line that matched, or that matched just the repository name of a Codex worktree.
@@ -43,6 +59,7 @@ priv fn encoded_folder(path: str) -> str {
 fn project_rules(home: str) -> Vec<ProjectFolder> needs { std.sys.Fs, std.sys.Env } fails { marrow.Refused } {
     let out = folders_named(home, false)?
     for x in folders_named(home, true)? { out.push(x.clone()) }
+    if says_yes("$home/$BY_OWN")? { for x in mut out { x.by_own = true } }
     out
 }
 
@@ -77,8 +94,9 @@ priv fn folders_named(home: str, only: bool) -> Vec<ProjectFolder> needs { std.s
     out
 }
 
+/// `Alone` is a Codex subagent in a folder that is read, whose parent isn't. Only what it wrote itself may be used.
 @derive(Copy, Eq)
-enum Project { Included, Excluded, Unknown }
+enum Project { Included, Excluded, Unknown, Alone }
 
 /// Codex worktrees often disappear before a transcript does. Only their old path survives.
 /// The first component after worktrees is a generated id. The second names the repository.
@@ -179,6 +197,7 @@ fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, mut check:
     let included: Set<str> = Set.new()
     let mains: Vec<(u64, str)> = []
     let links: Vec<(u64, str, str)> = []
+    let by_own = check.paths.len() > 0 && check.paths[0].by_own
     for i in 0..old.len() + new.len() {
         let s = if i < old.len() { old[i].clone() } else { new[i - old.len()].clone() }
         if s.dead { out.push(.Unknown); continue }
@@ -206,14 +225,17 @@ fn projects(old: Vec<Source>, new: Vec<Source>, typed: Map<u64, str>, mut check:
     // part a candidate for permanent removal just because it shares an id.
     for (i, key) in mains { if excluded.contains(key) { out[i] = .Unknown } }
     for (i, parent, child) in links {
-        // Its own folder may be fine, but its brief comes from a project that is left out.
-        if out[i] == .Included && excluded.contains(parent) { check.inherited += 1 }
+        let own = out[i]
         out[i] = if excluded.contains(parent) || excluded.contains(child) { .Excluded }
             else if included.contains(parent) { .Included }
             else if out[i] == .Included {
                 let s = if i < old.len() { old[i].clone() } else { new[i - old.len()].clone() }
                 if s.agent is .Claude && parent_clear(s, mut check) { .Included } else { .Unknown }
             } else { .Unknown }
+        if own != .Included || out[i] == .Included { continue }
+        // Its own folder is fine, but what it was told comes from a project that is left out or not known.
+        if by_own && (if i < old.len() { old[i].agent } else { new[i - old.len()].agent }) is .Codex { out[i] = .Alone }
+        else if excluded.contains(parent) { check.inherited += 1 }
     }
     out
 }
@@ -252,7 +274,7 @@ fn ProjectCheck.report(u: ProjectCheck, home: str) needs { std.sys.Stdio, std.sy
     }
     let own = u.inherited + skipped.inherited
     if own > 0 {
-        warn("Left out ${counted(own, "subagent")} that worked in another project. What a subagent is told comes from its parent session, and here that belongs to a project that is left out")
+        warn("Left out ${counted(own, "subagent")} that worked in another project. What a subagent is told comes from its parent session, and here that belongs to a project that is left out. For Codex, the guide says how to include what they wrote themselves")
     }
     let n = u.n + skipped.n
     let agy = u.agy + skipped.agy
@@ -269,7 +291,8 @@ fn visible(home: str, move c: Catalog, explain: bool = false) -> Catalog needs {
     if paths.len() == 0 { return c }
     let where = stored_projects(home, mut c, paths)?
     for i in 0..where.len() {
-        if c.sources[i].dead || where[i] == .Included { continue }
+        // One that was read whole is hidden until it has been read again.
+        if c.sources[i].dead || where[i] == .Included || where[i] == .Alone && c.sources[i].alone { continue }
         if where[i] == .Unknown { c.check.add(c.sources[i].agent) }
         c.hidden += 1
         c.sources[i] = Source { path: "", dead: true }

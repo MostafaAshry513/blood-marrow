@@ -50,6 +50,8 @@ pub struct Source {
     /// Could not be read to the end; tried again when it changes, or by `marrow index`.
     fault: bool = false
     origin: Origin = .Unknown
+    /// Only what this subagent wrote itself was kept, since its parent's project is left out.
+    alone: bool = false
     /// Goes on with a session that another transcript began, as `tell_apart` found. Not stored.
     part: bool = false
     /// Its file is called like another session. Not stored.
@@ -126,6 +128,8 @@ struct Reading {
     workspaces: Map<u64, str>
     /// Project and owner read before work is shared, when an exclude or include file is in use.
     expected: Map<str, (str, str, str)>
+    /// Of these only what the subagent wrote itself.
+    alone: Set<str>
 }
 
 /// What the person typed into agy, which its transcripts don't tell from a script's prompts: the hash
@@ -442,14 +446,16 @@ priv fn origins(mut c: Catalog, d: [u8], from: u64) {
     let check: Option<u64> = try std.num.parse_u64(f[4])
     if check is .None || std.hash.wyhash(code, 0) != (check ?? 0) { return }
     for i in 0..code.len() {
-        c.sources[i].origin = match code[i] { 'l' => .Live, 'b' => .Backup, _ => .Unknown }
+        c.sources[i].origin = match code[i] { 'l' | 'L' => .Live, 'b' | 'B' => .Backup, _ => .Unknown }
+        c.sources[i].alone = code[i] == 'L' || code[i] == 'B' || code[i] == '!'
     }
 }
 
 priv fn put_origins(c: Catalog, mut o: std.bytes.Bytes) {
     o.push_byte('\t')
     let start = o.len()
-    for s in c.sources { o.push_byte(match s.origin { .Live => 'l', .Backup => 'b', .Unknown => '?' }) }
+    // Version 0.2.0 takes the capitals for an unknown origin, so it removes nothing on account of them.
+    for s in c.sources { o.push_byte(match s.origin { .Live => if s.alone { 'L' } else { 'l' }, .Backup => if s.alone { 'B' } else { 'b' }, .Unknown => if s.alone { '!' } else { '?' } }) }
     let check = std.hash.wyhash(o.view_range(start, o.len()), 0)
     o.push_str("\t$check\n")
 }
@@ -587,6 +593,14 @@ priv fn read_source(mut src: Source, i: u64, mut w: Writer, mut parts: Vec<Part>
     let plain = std.bytes.Bytes.new()
     let out: Vec<u8> = []
     let said = Said.new(how.named, src.waiting)
+    if !inspect { src.alone = how.alone.contains(src.path) }
+    if src.alone && !inspect {
+        // Until it wrote something, no turn is known to be its own, so it starts over.
+        if src.offset > 0 && src.said == 0 { fail Rewritten {} }
+        said.alone = true
+        said.copy = src.sub.clone()
+        said.copying = src.offset == 0
+    }
     if src.agent is .Agy && how.named.rules.len() > 0 {
         if how.workspaces.lookup(conversation_key(conversation_of(src.path))) is .Some(folder) { src.cwd = slashed(folder) }
     }
@@ -708,9 +722,10 @@ priv fn check_projects(c: Catalog, roots: Vec<Root>, seen: Vec<Seen>, pending: V
     for i in 0..headers.len() {
         let p = where[c.sources.len() + i]
         if p == .Unknown && pending[i].1 is .None { check.add(headers[i].agent) }
-        if p != .Included { continue }
+        if p != .Included && p != .Alone { continue }
         if pending[i].1 is .Some(at) && where[at] == .Excluded { continue }
         let h = headers[i].clone()
+        if p == .Alone { how.alone.insert(h.path.clone()) }
         how.expected.insert(h.path, (h.session, h.sub, h.cwd))
     }
 }
@@ -803,7 +818,7 @@ priv fn merge_one(parts: Vec<Part>, dead: Vec<bool>, home: str, name: str, paral
 
 /// Folds small segments into larger ones and rewrites segments that are a quarter stale.
 /// `replaced` says that some source was read again, so that old text is to be looked for.
-priv fn fold(mut c: Catalog, home: str, again: bool, replaced: bool)
+priv fn fold(mut c: Catalog, home: str, again: bool, replaced: bool, sweep: bool = false)
     needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged } {
     let kinds: Vec<u64> = Vec.filled(KINDS.len() + 1, 0)
     for p in c.parts { kinds[kind_of(p.text)] += 1 }
@@ -833,7 +848,7 @@ priv fn fold(mut c: Catalog, home: str, again: bool, replaced: bool)
         if any_dead {
             st = stale_counts[idx]
             if st == p.count { continue }
-            if st * 4 > p.count { take = true }
+            if st * 4 > p.count || sweep && st > 0 { take = true }
         }
         if take { old.push(move p); old_stale.push(st) } else { kept.push(move p) }
     }
@@ -1298,6 +1313,21 @@ priv fn Catalog.name_accounts(mut c: Catalog, roots: Vec<Root>) -> bool {
     any
 }
 
+/// The sources that were kept whole and should be only what a subagent wrote itself, or the reverse.
+priv fn turned_in(c: Catalog, rules: Vec<ProjectFolder>) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    if !(rules.len() > 0 && rules[0].by_own) && !(for s in c.sources { if s.alone && !s.dead { break true } } else { false }) { return out }
+    let check = ProjectCheck.new(rules)
+    let where: Vec<Project> = if rules.len() == 0 { [] } else { projects(c.sources, [], Map.new(), mut check) }
+    for i in 0..c.sources.len() {
+        let s = c.sources[i]
+        if s.dead || s.sub.len() == 0 || !(s.agent is .Codex) { continue }
+        let p = if where.len() == 0 { Project.Included } else { where[i] }
+        if p == .Alone && !s.alone || p == .Included && s.alone { out.insert(i) }
+    }
+    out
+}
+
 /// How much a refresh does. `Quick` reads what is new. `Full` also retries transcripts that failed
 /// before and folds larger segments. `Fresh` reads every transcript that still exists from its start,
 /// which a damaged segment also causes; the text of transcripts that are gone stays.
@@ -1368,6 +1398,8 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
     let work: Vec<(u64, u64)> = []
     let were: Map<u64, Before> = Map.new()
     let pending: Vec<(u64, Option<u64>)> = []
+    // With another list or setting, a subagent that was read whole may now count only for itself, or the reverse.
+    let turned = if only is .None && !copies.is_some() { turned_in(c, named.rules) } else { Set.new() }
     for k in 0..seen.len() {
         if chosen.lookup(keys[k]) is .Some(j) { if j != k { continue } }
         let f = seen[k].clone()
@@ -1376,11 +1408,11 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
             let s = c.sources[at].clone()
             // A copy only adds what is not known yet: the transcript itself, or a newer state of it.
             if copies.is_some() && (f.mtime <= s.mtime && !s.fault && s.said > 0 || std.sys.Fs.exists(s.path)?) { continue }
-            if s.size == f.size && s.mtime == f.mtime && s.path == f.path && !(!(effort is .Quick) && s.fault) && !whole { continue }
+            if s.size == f.size && s.mtime == f.mtime && s.path == f.path && !(!(effort is .Quick) && s.fault) && !whole && !turned.contains(at) { continue }
         } else if is_left_out(left, f.path, roots[f.root].agent) { continue }
         pending.push((k, row))
     }
-    let how = Reading { named: named.clone(), copies: copies.clone(), typed: Map.new(), workspaces: Map.new(), expected: Map.new() }
+    let how = Reading { named: named.clone(), copies: copies.clone(), typed: Map.new(), workspaces: Map.new(), expected: Map.new(), alone: Set.new() }
     let agy = for (k, _) in pending { if roots[seen[k].root].agent is .Agy { break true } } else { false }
     if agy {
         how.typed = typed_in(roots, copies)
@@ -1388,6 +1420,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
     }
     let skipped = ProjectCheck.new(named.rules)
     if pending.len() > 0 && named.rules.len() > 0 { check_projects(c, roots, seen, pending, mut how, mut skipped) }
+    let sweep = false
     for (k, row) in pending {
         let f = seen[k].clone()
         if named.rules.len() > 0 && how.expected.lookup(f.path) is .None { continue }
@@ -1404,7 +1437,10 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
         c.sources[at].path = f.path.clone()
         c.sources[at].size = f.size
         c.sources[at].mtime = f.mtime
-        if (whole || again || (copies.is_some() && (c.sources[at].fault || c.sources[at].said == 0))) && c.sources[at].offset > 0 {
+        // A text that was kept whole must not go on as one that is not, nor the reverse.
+        let other = how.alone.contains(f.path) != c.sources[at].alone
+        if other && !c.sources[at].alone && had > 0 { sweep = true }
+        if (whole || again || other || (copies.is_some() && (c.sources[at].fault || c.sources[at].said == 0))) && c.sources[at].offset > 0 {
             reread.push(at)
             continue
         }
@@ -1431,10 +1467,12 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
         let _ = read_all(mut c, move redo, home, how, mut sum)?
         for k in 0..rewritten.len() {
             // A reading that gave nothing where there was text caught the file half written.
-            let failed = c.sources[first + k].fault || (c.sources[first + k].said == 0 && c.sources[rewritten[k]].said > 0)
+            let failed = c.sources[first + k].fault || (c.sources[first + k].said == 0 && c.sources[rewritten[k]].said > 0 && !c.sources[first + k].alone)
             // The index can hold the only text of a transcript that is gone, and an older copy has less of it.
             let less = !failed && copies.is_some() && c.sources[first + k].said < c.sources[rewritten[k]].said
             c.sources[if failed || less { first + k } else { rewritten[k] }].dead = true
+            // The catalog must not go on naming what the subagent was told.
+            if !failed && !less && c.sources[first + k].alone { c.sources[rewritten[k]] = Source { path: "", agent: c.sources[first + k].agent, dead: true } }
             if failed { c.sources[rewritten[k]].fault = true }
             if less {
                 sum.shorter += 1
@@ -1448,7 +1486,7 @@ pub fn refresh(home: str, given_roots: Vec<Root>, named: Named, now: u64, effort
     }
     // After reading much, a search saves that at once and leaves the folding to a later one.
     let replaced = rewritten.len() > 0 || deduped
-    if !(effort is .Quick) || whole || total < least || replaced { fold(mut c, home, !(effort is .Quick), replaced)? }
+    if !(effort is .Quick) || whole || total < least || replaced { fold(mut c, home, !(effort is .Quick), replaced, sweep)? }
     c.checked = now
     publish(mut c, home)?
     if !copies.is_some() {

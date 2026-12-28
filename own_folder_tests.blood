@@ -1,0 +1,172 @@
+/// `~/.marrow/codex-subagents-by-folder`: what a Codex subagent wrote itself, without what its parent told it.
+namespace marrow
+
+/// A subagent in /tmp/other of a session in /tmp/demo, with a copy of that session, a brief and a later instruction.
+priv fn forked(own: str = "own heron") -> str {
+    let head = codex_start("\"id\": \"$SECOND\", \"parent_thread_id\": \"$FIRST\", \"thread_source\": \"subagent\", \"forked_from_id\": \"$FIRST\"").replace("/tmp/demo", "/tmp/other")
+    let copied = "${codex_start("\"id\": \"$FIRST\"")}${turn(FIRST)}${typed("copied walrus")}${codex_said("copied badger")}"
+    "$head$copied${turn(THIRD)}${typed("brief turtle")}${codex_said(own)}${typed("later goose")}"
+}
+
+priv fn codex_said(text: str) -> str { typed(text).replace("\"user\"", "\"assistant\"").replace("input_text", "output_text") }
+
+priv fn Home.let_in(h: Home) needs { std.sys.Fs } fails { std.sys.IoError } { put("${h.path}/$BY_OWN", "yes\n")? }
+
+/// Whether anything from the parent can be found or stands in a file of the index.
+priv fn Home.parent_shows(h: Home) -> bool needs { Outside } fails { std.Malformed, std.sys.IoError, Damaged } {
+    for word in ["walrus", "badger", "turtle", "goose"] {
+        if h.having(word)?.len() > 0 { return true }
+        let finds: Vec<Vec<str>> = [[word.clone()], [word.clone(), "--subagents"], ["show", SECOND, word.clone()]]
+        for cmd in finds {
+            let r = h.ran(cmd)?
+            if r.out.contains(" $word") && !r.out.contains("Nothing found") { return true }
+        }
+        let others: Vec<Vec<str>> = [["list", "--days", "9999"], ["files"], ["show", SECOND]]
+        for cmd in others { if h.ran(cmd)?.out.contains(word) { return true } }
+        if std.sys.Fs.read_text("${h.path}/catalog")?.contains(word) { return true }
+    }
+    false
+}
+
+test "only what a Codex subagent wrote itself comes in" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put(h.file("one"), "${codex_start("\"id\": \"$FIRST\"")}${turn(FIRST)}${typed("copied walrus")}")?
+        put(h.file("two"), forked())?
+        put("${h.path}/exclude", "/tmp/demo")?
+        assert !h.finds("heron")? && h.ran(["index"])?.err.contains("Left out 1 subagent")
+        h.let_in()?
+        assert h.finds("heron")? && !h.parent_shows()? && !h.ran(["index"])?.err.contains("Left out")
+        assert h.run(["heron", "--subagents"])?.contains("[brief left out]")
+        let found = h.hits(["heron"])?
+        assert found.len() == 1 && found[0].first == "" && found[0].project == "other"
+        assert h.refused(["raw", SECOND, "6"])?.contains("use marrow show")
+        // It grows, also by another instruction.
+        add(h.file("two"), "${typed("later goose again")}${codex_said("own robin")}")?
+        assert h.finds("robin")? && h.finds("heron")? && !h.parent_shows()?
+        std.sys.Fs.remove("${h.path}/$BY_OWN")?
+        assert !h.finds("heron")? && !h.finds("robin")?
+    }? }
+}
+
+test "a subagent that was read whole is read again without its brief" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put(h.file("two"), forked())?
+        assert h.finds("turtle")? && h.finds("heron")?
+        put("${h.path}/include", "/tmp/other")?
+        h.let_in()?
+        assert h.finds("heron")? && !h.parent_shows()?
+        std.sys.Fs.remove("${h.path}/include")?
+        assert h.finds("turtle")? && h.finds("heron")? && h.run(["heron"])?.contains("brief turtle")
+    }? }
+}
+
+test "one that was read whole and is gone stays hidden" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put(h.file("two"), forked())?
+        put(h.file("three"), "${codex_start("\"id\": \"$THIRD\"").replace("/tmp/demo", "/tmp/other")}${typed("plain robin")}")?
+        assert h.finds("heron")? && h.finds("robin")?
+        std.sys.Fs.remove(h.file("two"))?
+        put("${h.path}/exclude", "/tmp/demo")?
+        h.let_in()?
+        for word in ["heron", "turtle"] { assert !h.finds(word)? }
+        assert h.finds("robin")? && !h.ran(["files"])?.out.contains(SECOND)
+        std.sys.Fs.remove("${h.path}/exclude")?
+        assert h.finds("heron")? && h.finds("turtle")?
+    }? }
+}
+
+test "nothing comes in when no turn is surely the subagent's own" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put("${h.path}/include", "/tmp/other")?
+        h.let_in()?
+        // No turn at all, only turns that are older, and turns without a usable id.
+        for id in ["", FIRST, "turn-1"] {
+            put(h.file("two"), forked().replace(turn(THIRD), if id == "" { "" } else { turn(id) }))?
+            h.run(["index", "--fresh"])?
+            assert !h.finds("heron")? && !h.parent_shows()?
+        }
+        put(h.file("two"), forked())?
+        assert h.finds("heron")? && !h.parent_shows()?
+        // The opening of another session within it begins a copy again.
+        add(h.file("two"), "${codex_start("\"id\": \"$FIRST\"")}${codex_said("copied badger")}")?
+        assert !h.parent_shows()?
+    }? }
+}
+
+test "a subagent's own folder still has to be one that is read" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        h.let_in()?
+        put("${h.path}/exclude", "/tmp/demo\n/tmp/closed")?
+        put(h.file("two"), forked().replace("/tmp/other", "/tmp/closed"))?
+        assert !h.finds("heron")?
+        put(h.file("two"), forked().replace("/tmp/other", ""))?
+        assert !h.finds("heron")?
+        put(h.file("two"), forked().replace("/tmp/other", "${h.path}/.codex/worktrees/ab12"))?
+        assert !h.finds("heron")?
+        put(h.file("two"), forked())?
+        assert h.finds("heron")? && !h.parent_shows()?
+        // Each transcript counts by the folder it names, also when another has the same id.
+        put(h.file("copy"), forked("own robin").replace("/tmp/other", "/tmp/closed"))?
+        assert h.finds("heron")? && !h.finds("robin")? && h.having("robin")?.len() == 0
+    }? }
+}
+
+test "a subagent of a subagent, compressed" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        h.let_in()?
+        put("${h.path}/exclude", "/tmp/demo")?
+        put(h.file("one"), "${codex_start("\"id\": \"$FIRST\"")}${turn(FIRST)}${typed("copied walrus")}")?
+        put(h.file("two"), forked())?
+        let last = "\"id\": \"$THIRD\", \"parent_thread_id\": \"$SECOND\", \"thread_source\": \"subagent\""
+        put(h.file("three"), "${codex_start(last).replace("/tmp/demo", "/tmp/other")}${turn("019d6fe4-aaaa-7d21-b716-23449db223ca")}${typed("brief turtle")}${codex_said("own robin")}")?
+        pack(h.file("three"))?
+        assert h.finds("robin")? && h.finds("heron")? && !h.parent_shows()?
+    }? }
+}
+
+test "a Claude subagent goes with its parent even with the setting" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("one"), said("swimming walrus", session: "aaaa1111"))?
+        put(h.file("agent-1"), from_sub("flying heron", "aaaa1111", "cc").replace("/tmp/demo", "/tmp/other"))?
+        put("${h.path}/exclude", "/tmp/demo")?
+        h.let_in()?
+        assert !h.finds("heron")? && h.ran(["index"])?.err.contains("Left out 1 subagent")
+    }? }
+}
+
+test "a session is not removed while a subagent of it is in use" {
+    provide { Real } { at_home { mut h =>
+        h.roots([("me", "codex", h.src.clone())])?
+        put(h.file("one"), "${codex_start("\"id\": \"$FIRST\"")}${turn(FIRST)}${typed("copied walrus")}")?
+        put(h.file("two"), forked())?
+        put(h.file("three"), "${codex_start("\"id\": \"$THIRD\"")}${typed("plain robin")}")?
+        assert h.finds("walrus")? && h.finds("robin")?
+        put("${h.path}/exclude", "/tmp/demo")?
+        h.let_in()?
+        assert h.finds("heron")?
+        let r = h.ran(["forget", "--excluded", "--yes"])?
+        assert r.code == 0 && r.out.contains(THIRD) && !r.out.contains(FIRST) && r.err.contains(BY_OWN)
+        assert h.finds("heron")? && h.having("robin")?.len() == 0
+        std.sys.Fs.remove("${h.path}/$BY_OWN")?
+        assert h.run(["forget", "--excluded", "--yes"])?.contains(FIRST) && h.having("walrus")?.len() == 0 && h.having("heron")?.len() == 0
+    }? }
+}
+
+test "anything but yes in the setting stops every command" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("swimming walrus"))?
+        put("${h.path}/exclude", "/tmp/other")?
+        for bad in ["", "no", "yes please"] {
+            put("${h.path}/$BY_OWN", bad)?
+            for cmd in ["index", "list", "files", "stats"] { assert h.refused([cmd.clone()])?.contains(BY_OWN) }
+        }
+        h.let_in()?
+        assert h.finds("walrus")?
+    }? }
+}

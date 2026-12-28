@@ -131,6 +131,7 @@ pub fn asked_first(s: Source) -> str {
         from = end + 8
         while from < s.first.len() && s.first.byte(from) == ' ' { from += 1 }
     }
+    if s.alone { return "[brief left out]" }
     if from < s.first.len() { s.first[from..s.first.len()].clone() } else { s.first.clone() }
 }
 

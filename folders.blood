@@ -72,6 +72,7 @@ fn asked_of(roots: Vec<Root>, forgotten: Vec<str>, rules: Vec<ProjectFolder>) ->
     for x in rules {
         o.push_str("\n\t${if x.only { "include" } else { "exclude" }}\t${x.path}")
         for root in x.trees { o.push_str("\t$root") }
+        if x.by_own { o.push_str("\t$BY_OWN") }
     }
     std.hash.wyhash(o, 0)
 }

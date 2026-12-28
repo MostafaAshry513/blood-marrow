@@ -37,7 +37,7 @@ priv fn missing_files(c: Catalog, roots: Vec<Root>, observed: Vec<Seen>, include
     let out = Candidates {}
     for i in 0..c.sources.len() {
         if c.sources[i].dead || c.sources[i].path.len() == 0 || c.sources[i].fault || c.sources[i].said == 0 { continue }
-        if included.len() > 0 && included[i] != .Included { continue }
+        if included.len() > 0 && included[i] != .Included && !(included[i] == .Alone && c.sources[i].alone) { continue }
         let old = t.old.lookup(i)
         if !action.manual && old is .None && !found.contains(c.sources[i].path) { continue }
         let s = c.sources[i].clone()

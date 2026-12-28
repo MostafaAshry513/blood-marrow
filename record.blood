@@ -18,6 +18,8 @@ pub struct Said {
     /// The id of a Codex session that began as a copy of another one, and whether the copy still goes on.
     copy: str = ""
     copying: bool = false
+    /// Keep only what a subagent wrote itself: nothing it was told, and nothing before a turn that is surely its own.
+    alone: bool = false
     /// Of each entry of a Pi session, the line of the last text up to there, and how many branches begin after a
     /// line. `lost` says that a branch goes on from what an earlier run read, so all is to be read again.
     texts: Map<str, u64>
@@ -117,7 +119,7 @@ priv fn Said.put_message(mut s: Said, src: Source, one: std.bytes.Bytes) {
 }
 
 priv fn Said.put(mut s: Said, role: u8, one: std.bytes.Bytes) {
-    if one.len() == 0 { return }
+    if one.len() == 0 || s.alone && (role == 'm' || role == 'b') { return }
     put_masked(one, mut s.buf)
     s.ends.push(s.buf.len())
     s.roles.push(role)
@@ -388,6 +390,7 @@ priv fn tagged(d: [u8], name: str) -> str {
 
 priv fn codex_line(c: std.json.Cursor, kind: str, mut src: Source, mut s: Said) fails { std.json.Bad } {
     let .Some(p) = c.get_field("payload")? else {
+        if s.alone { return }
         // Before September 2025 a line was the item itself, and only the first line had a time.
         if kind.len() > 0 { codex_item(c, mut src, mut s)? }
         else if c.get_field("timestamp")? is .Some(_) {
@@ -401,6 +404,7 @@ priv fn codex_line(c: std.json.Cursor, kind: str, mut src: Source, mut s: Said) 
     if kind == "session_meta" {
         // A session that copies another one holds that one's opening line too.
         if src.session.len() == 0 { codex_opening(p, mut src, mut s)? }
+        if s.alone { s.copy = src.sub.clone(); s.copying = true }
         return
     }
     if s.copy.len() > 0 && (kind == "turn_context" || kind == "event_msg") {
