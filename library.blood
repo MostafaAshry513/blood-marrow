@@ -85,6 +85,9 @@ pub struct Added { files: u64 = 0, lines: u64 = 0, bad: u64 = 0, docs: u64 = 0, 
 const STRETCH: u64 = 150
 /// New bytes that make it worth reading on several cores.
 const PARALLEL_FROM: u64 = 50_000_000
+/// So many files make it worth it too, however small they are. On Windows a virus scanner holds up the first
+/// opening of each new file for some milliseconds, and EFS adds to that.
+const MANY_FILES: u64 = 64
 /// Bytes to read from which it takes long enough to say so.
 const SLOW_FROM: u64 = 1_000_000_000
 /// How many cores are used at once.
@@ -703,20 +706,21 @@ priv fn read_source(mut src: Source, i: u64, mut w: Writer, mut parts: Vec<Part>
 /// Read only far enough to identify each changed transcript. All these decisions must be made
 /// before the first segment is written, including when a child is found before its parent.
 priv fn check_projects(c: Catalog, roots: Vec<Root>, seen: Vec<Seen>, pending: Vec<(u64, Option<u64>)>, mut how: Reading, mut check: ProjectCheck)
-    needs { std.sys.Fs } {
-    let headers: Vec<Source> = []
-    let w = Writer.new()
-    let parts: Vec<Part> = []
-    let sum = Added {}
-    for (k, _) in pending {
+    needs { std.sys.Fs, std.tasks.Tasks } {
+    // Each file is opened here for the first time.
+    let headers = std.tasks.for_n_bounded(pending.len(), WORKERS) { i =>
+        let k = pending[i].0
         let root = roots[seen[k].root].clone()
         let src = Source { path: seen[k].path.clone(), agent: root.agent, account: root.account }
+        let w = Writer.new()
+        let parts: Vec<Part> = []
+        let sum = Added {}
         let ok: Option<()> = try read_source(mut src, 0, mut w, mut parts, "", "", how, mut sum, true)
         if ok is .None {
             src.cwd = ""
             src.sub = ""
         }
-        headers.push(src)
+        src
     }
     let where = projects(c.sources, headers, how.workspaces, mut check)
     for i in 0..headers.len() {
@@ -1118,7 +1122,7 @@ priv fn read_all(mut c: Catalog, move work: Vec<(u64, u64)>, home: str, how: Rea
     for x in work { total += x.1 }
     // The largest first, each to the worker with the least so far.
     work.sort_by { x, y => if x.1 > y.1 { .Less } else if x.1 < y.1 { .Greater } else { .Equal } }
-    let count: u64 = if total >= PARALLEL_FROM { WORKERS } else { 1 }
+    let count: u64 = if total >= PARALLEL_FROM || work.len() >= MANY_FILES { WORKERS } else { 1 }
     let shares: Vec<Share> = []
     let loads: Vec<u64> = Vec.filled(count, 0)
     for k in 0..count { shares.push(Share { tag: "${c.next}w$k", at: [], sources: [] }) }
