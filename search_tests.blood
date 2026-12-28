@@ -85,10 +85,10 @@ test "other forms of a word" {
     }
 }
 
-test "curly quotes, dashes and escaped breaks separate words; accents do not" {
+test "curly quotes, dashes and escaped breaks separate words; accents neither separate nor count" {
     let w = words_of("I’ll “launch” it—now déjà a\\nPATCH 🎉done")
     assert w.contains("ll") && w.contains("launch") && w.contains("now")
-    assert w.contains("déjà") && w.contains("patch") && w.contains("done")
+    assert w.contains("deja") && w.contains("patch") && w.contains("done")
 }
 
 test "the words a title holds are found in any form" {

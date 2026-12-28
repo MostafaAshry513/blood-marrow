@@ -38,63 +38,6 @@ pub fn put_varint(mut out: std.bytes.Bytes, x: u64) {
 @derive(Copy)
 pub struct Word { from: u64, end: u64 }
 
-@inline
-fn is_alnum(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z')
-}
-
-/// Bytes of the separator that starts at `i`, or 0 when a word goes on there. Curly quotes, dashes,
-/// arrows, symbols, underscores and emoji separate; accented and other letters do not.
-@inline
-priv fn gap_at(d: [u8], i: u64) -> u64 {
-    let b = d[i]
-    if b < 128 {
-        if is_alnum(b) { return 0 }
-        // An escaped line break inside quoted code is a break, not the letter n. In `C:\repos\new` there is none.
-        if b == '\\' && i + 1 < d.len() && (d[i + 1] == 'n' || d[i + 1] == 't' || d[i + 1] == 'r') { return if is_in_drive(d, i) { 1 } else { 2 } }
-        return 1
-    }
-    if b == 0xc2 { 2 } else if b == 0xe2 { 3 } else if b == 0xf0 { 4 } else { 0 }
-}
-
-/// How long a path on a Windows drive can be.
-const PATH_MOST: u64 = 260
-
-/// Whether the backslash at `i` stands in a path that begins with a drive, such as `C:\repos`.
-priv fn is_in_drive(d: [u8], i: u64) -> bool {
-    let k = i
-    while k >= 2 && i - k < PATH_MOST && d[k] > ' ' && d[k] != '"' && d[k] != '\'' && d[k] != '`' {
-        if d[k] == '\\' && d[k - 1] == ':' && is_alnum(d[k - 2]) && (k == 2 || !is_alnum(d[k - 3])) { return true }
-        k -= 1
-    }
-    false
-}
-
-/// The next word of `d` at or after `at`; `.None` at the end. The index and a query both split with it.
-@inline
-pub fn next_word(d: [u8], at: u64) -> Option<Word> {
-    let i = at
-    while i < d.len() {
-        let g = gap_at(d, i)
-        if g == 0 { break }
-        i += g
-    }
-    if i >= d.len() { return .None }
-    let from = i
-    while i < d.len() && gap_at(d, i) == 0 { i += 1 }
-    .Some(Word { from, end: i })
-}
-
-/// Bytes of a word that are indexed and compared. A longer one, such as a long hash, goes by its start.
-const WORD_MAX: u64 = 40
-
-/// Whether an indexed word of `len` bytes may be the start of a longer one.
-pub fn is_cut(len: u64) -> bool { len + 3 >= WORD_MAX }
-
-/// Where the indexed part of `x` ends.
-@inline
-pub fn word_end(d: [u8], x: Word) -> u64 { if x.end - x.from <= WORD_MAX { x.end } else { x.from + floor_cut(d[x.from..x.end], WORD_MAX) } }
-
 pub struct Writer {
     slots: Vec<u32>
     hashes: Vec<u64>
@@ -164,13 +107,9 @@ priv fn Writer.term(mut w: Writer, word: [u8]) -> u64 {
 priv fn Writer.index_text(mut w: Writer, doc: u64, d: [u8]) {
     let low: [u8; 40] = [0; 40]
     let i: u64 = 0
-    while next_word(d, i) is .Some(x) {
-        i = x.end
-        let from = x.from
-        let len = word_end(d, x) - from
-        if len < 2 { continue }
-        for k in 0..len { low[k] = std.text.ascii_lower(d[from + k]) }
-        w.file_under(doc, low[0..len])
+    while next_term(d, i, mut low) is .Some(x) {
+        i = x.next
+        w.file_under(doc, low[0..x.len])
     }
 }
 

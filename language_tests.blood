@@ -1,0 +1,75 @@
+/// Text in other languages: capitals and accents, and scripts that are written without spaces.
+namespace marrow
+
+test "capitals and accents don't count in any script" {
+    let same: Vec<(str, str)> = [
+        ("Élodie", "elodie"), ("PRÉFÉRÉ", "prefere"), ("Größe", "grosse"), ("ŁÓDŹ", "lodz"), ("İstanbul", "istanbul"), ("Trường", "truong"),
+        ("Œuvre", "oeuvre"), ("re\u{301}sume\u{301}", "resume"), ("ОШИБКА", "ошибка"), ("Всё", "все"), ("Їжак", "іжак"),
+        ("Σφάλμα", "σφαλμα"), ("λόγος", "ΛΌΓΟΣ"), ("أحمد", "احمد"), ("ＡＰＩ２", "api2"),
+    ]
+    for (a, b) in same {
+        let (x, y) = (words_of(a), words_of(b))
+        std.test.assert_msg(x.len() == 1 && x == y, "$a and $b should be one word")
+    }
+    assert words_of("naïve-résumé 3× a é") == ["naive", "resume", "3x"]
+}
+
+test "each two characters that stand together are a term where no spaces separate words" {
+    assert words_of("郵便番号") == ["郵便", "便番", "番号"]
+    assert words_of("設定を、更新。") == ["設定", "定を", "更新"]
+    assert words_of("PDFに出力するAPI") == ["pdf", "に出", "出力", "力す", "する", "api"]
+    assert words_of("税 café日本") == ["税", "cafe", "日本"]
+    assert words_of("「データ」・メモ") == ["デー", "ータ", "メモ"]
+    assert words_of("주소가") == ["주소", "소가"]
+    assert words_of("时时") == ["时时"]
+}
+
+test "a long word of another script goes by its start, cut between characters" {
+    let long = "ж".repeat(60)
+    let w = words_of(long)
+    assert w.len() == 1 && w[0] == "ж".repeat(20)
+    let mixed = words_of("${"a".repeat(39)}éж")
+    assert mixed.len() == 1 && mixed[0] == "${"a".repeat(39)}e"
+    assert words_of("${"a".repeat(39)}ß")[0] == "a".repeat(39)
+}
+
+test "no bytes make the splitter stop or leave the text" {
+    let seed: u64 = 7
+    let bytes: [u8; 24] = [0xe3, 0x81, 0x82, 0xe6, 0x97, 0xa5, 0xc3, 0xa9, 0xd0, 0x96, 0xef, 0xbc, 0xa1, 0xf0, 0x9f, 0x8c, 0xb2, 0xcc, 0x81, 'a', 'Z', ' ', '\\', 'n']
+    for _ in 0..4000 {
+        let b = std.bytes.Bytes.new()
+        for _ in 0..12 {
+            seed = (seed * 1_103_515_245 + 12_345) & 0x7fff_ffff
+            b.push_byte(bytes[(seed >> 8) % 24])
+        }
+        let low: [u8; 40] = [0; 40]
+        let i: u64 = 0
+        let steps: u64 = 0
+        while next_term(b.view_of(), i, mut low) is .Some(x) {
+            assert x.from >= i || x.next > i
+            assert x.next > i && x.end <= b.len() && x.from < x.end && x.len >= 1 && x.len <= 40
+            i = x.next
+            steps += 1
+        }
+        assert steps <= 12
+    }
+}
+
+test "words are found inside a sentence without spaces, and marked where they stand" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("ja"), said("宛名印刷アプリでは、郵便番号検索のデータを全国分に更新しました。", session: "ja"))?
+        put(h.file("ru"), said("Ошибка возникала при развёртывании. Причина была в Кэше.", session: "ru"))?
+        put(h.file("fr"), said("On garde le Café près de la gare", session: "fr"))?
+        for (words, id) in [("郵便番号", "ja"), ("全国 データ", "ja"), ("ошибка", "ru"), ("развертывании кэше", "ru"), ("cafe pres", "fr"), ("CAFÉ", "fr")] {
+            std.test.assert_msg(h.run([words.clone()])?.contains("1. $id"), "$words should find $id")
+        }
+        assert h.run(["show", "ja", "全国"])?.contains("全国分")
+        // Quotes still ask for exactly this text.
+        for (words, id) in [("\"郵便番号検索\"", "ja"), ("\"全国分に更新\"", "ja"), ("\"号\"", "ja"), ("\"分に\"", "ja"), ("\"Café près\"", "fr"), ("\"Café\"", "fr")] {
+            std.test.assert_msg(h.run(["find", words.clone()])?.contains("1. $id"), "$words should find $id")
+        }
+        for words in ["\"番号郵便\"", "\"全国版\""] {
+            std.test.assert_msg(!h.run(["find", words.clone()])?.contains("1. "), "$words stands nowhere")
+        }
+    }? }
+}

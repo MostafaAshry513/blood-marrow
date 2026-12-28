@@ -128,6 +128,8 @@ Each request gets one line back, in the same order: `{"id", "status", "out", "er
 
 **It searches by word.** There is no model to download, and a search takes a fraction of a second. If you call a thing by a name that nobody used at the time, Marrow won't guess it. Agents get round that by trying other names.
 
+**It works in other languages.** Capitals and accents don't count, so `cafe` finds "Café" and `ошибка` finds "Ошибка". Japanese, Chinese, Korean and Thai are searched by each two characters that stand together, so a word is found in the middle of a sentence too. Endings such as `retry` and `retried` are matched only in English.
+
 ## Questions
 
 **It finds no transcripts.** It then names the folders it looked in. If yours are somewhere else, list them in `~/.marrow/roots`, along with any of the usual folders you want read too.

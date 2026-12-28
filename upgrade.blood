@@ -6,7 +6,7 @@
 namespace marrow
 
 /// The formats that can be carried over. Each needs an `old_catalog` and `old_texts` that read it.
-const CARRIED: Vec<u64> = [6, 7]
+const CARRIED: Vec<u64> = [6, 7, 8]
 
 /// Whose index is in the folder: one to use as it is, one to carry over, or one that this version
 /// doesn't know.

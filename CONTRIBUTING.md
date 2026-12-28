@@ -31,6 +31,7 @@ The tests run the whole program on made-up transcripts. They make their own home
 | `record.blood` | reads one line of a transcript of each agent |
 | `trim.blood` and `keys.blood` | decide what is kept and mask likely secrets |
 | `library.blood` | keeps the list of transcripts and brings the index up to date |
+| `words.blood` | splits text into the words that are indexed and searched |
 | `writer.blood`, `segment.blood` | write and read the files of the index |
 | `merge.blood` | joins small files of the index into larger ones |
 | `forget.blood` | takes sessions out of the index for good |

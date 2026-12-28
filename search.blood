@@ -131,17 +131,17 @@ pub fn lowered(s: str) -> str {
     o.to_str() ?? ""
 }
 
-/// Lowercased words of `text`, each once, in order.
+/// The terms of `text` as they are indexed, each once, in order.
 pub fn words_of(text: str) -> Vec<str> {
     let out: Vec<str> = []
     let d = std.bytes.of_str(text)
+    let low: [u8; 40] = [0; 40]
     let i: u64 = 0
-    while next_word(d, i) is .Some(x) {
-        i = x.end
-        let end = word_end(d, x)
-        if end - x.from < 2 { continue }
-        let w = lowered(text[x.from..end])
-        if !out.contains(w) { out.push(w) }
+    while next_term(d, i, mut low) is .Some(x) {
+        i = x.next
+        // Terms are cut between characters, so they are always text.
+        let w = std.bytes.to_str(low[0..x.len]) ?? ""
+        if !out.contains(w) { out.push(w.clone()) }
     }
     out
 }
@@ -462,15 +462,19 @@ priv fn allowed(c: Catalog, q: Query) -> Vec<bool> {
 /// via the dictionary before unpacking blocks.
 const FEW_SEG: u64 = 16
 
-/// The words of the quotation `e`, without single letters, which are not indexed.
+/// The terms of the quotation `e`. Single letters are not indexed. Two joined characters are a whole
+/// term wherever they stand; a single one at either end is part of one in the text.
 pub fn pieces(e: str) -> Vec<Piece> {
     let d = std.bytes.of_str(e)
     let out: Vec<Piece> = []
+    let low: [u8; 40] = [0; 40]
     let i: u64 = 0
-    while next_word(d, i) is .Some(x) {
-        i = x.end
-        let end = word_end(d, x)
-        if end - x.from >= 2 { out.push(Piece { word: e[x.from..end].clone(), left: x.from == 0, right: x.end == d.len() }) }
+    while next_term(d, i, mut low) is .Some(x) {
+        i = x.next
+        // Terms are cut between characters, so they are always text.
+        let w = std.bytes.to_str(low[0..x.len]) ?? ""
+        let pair = x.next < x.end
+        out.push(Piece { word: w.clone(), left: !pair && x.from == 0, right: !pair && x.end == d.len() })
     }
     out
 }
@@ -582,7 +586,7 @@ priv fn quoted(c: Catalog, segs: Vec<Segment>, q: Query, ok: Vec<bool>) -> Vec<V
             } else { false }
             if known {
                 closed.push(Piece { word: ps[0].word.clone(), left: false, right: false })
-                if ps[0].word.len() < e.len() { sure = false }
+                if ps[0].word != e { sure = false }
                 continue
             }
         }
@@ -1841,12 +1845,9 @@ pub fn held_in(text: [u8], which: Map<u64, u64>) -> u64 {
     let mask: u64 = 0
     let low: [u8; 40] = [0; 40]
     let i: u64 = 0
-    while next_word(text, i) is .Some(x) {
-        i = x.end
-        let n = word_end(text, x) - x.from
-        if n < 2 { continue }
-        for k in 0..n { low[k] = std.text.ascii_lower(text[x.from + k]) }
-        if which.lookup(std.hash.wyhash(low[0..n], 0)) is .Some(t) { mask |= 1 << (t & 63) }
+    while next_term(text, i, mut low) is .Some(x) {
+        i = x.next
+        if which.lookup(std.hash.wyhash(low[0..x.len], 0)) is .Some(t) { mask |= 1 << (t & 63) }
     }
     mask
 }
@@ -1906,11 +1907,9 @@ priv fn word_spots(d: [u8], which: Map<u64, u64>, count: u64) -> Vec<(u64, u64)>
     let out: Vec<(u64, u64)> = []
     let low: [u8; 40] = [0; 40]
     let i: u64 = 0
-    while next_word(d, i) is .Some(x) {
-        i = x.end
-        let n = word_end(d, x) - x.from
-        for k in 0..n { low[k] = std.text.ascii_lower(d[x.from + k]) }
-        let .Some(t) = which.lookup(std.hash.wyhash(low[0..n], 0)) else { continue }
+    while next_term(d, i, mut low) is .Some(x) {
+        i = x.next
+        let .Some(t) = which.lookup(std.hash.wyhash(low[0..x.len], 0)) else { continue }
         if times[t] == 20 { continue }
         times[t] += 1
         out.push((x.from, t))
@@ -1978,12 +1977,9 @@ priv fn display_spots(d: [u8], q: Query) -> (Vec<(u64, u64)>, Vec<f64>) {
     let out: Vec<(u64, u64)> = []
     let low: [u8; 40] = [0; 40]
     let i: u64 = 0
-    while next_word(d, i) is .Some(x) {
-        i = x.end
-        let n = word_end(d, x) - x.from
-        if n < 2 { continue }
-        for k in 0..n { low[k] = std.text.ascii_lower(d[x.from + k]) }
-        if which.lookup(std.hash.wyhash(low[0..n], 0)) is .Some(t) { out.push((x.from, t)) }
+    while next_term(d, i, mut low) is .Some(x) {
+        i = x.next
+        if which.lookup(std.hash.wyhash(low[0..x.len], 0)) is .Some(t) { out.push((x.from, t)) }
     }
     for k in 0..q.names.len() {
         let needles: Vec<str> = [q.names[k].clone()]

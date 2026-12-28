@@ -1,0 +1,224 @@
+/// Splits text into the terms that are indexed, searched and marked. All three use `next_term`, so
+/// what the index holds is what a query looks for.
+///
+/// Capitals and accents don't count in any script: `Élodie` is `elodie`, `ОШИБКА` is `ошибка`.
+/// Japanese, Chinese, Korean, Thai and other text that is written without spaces, or with endings
+/// joined to its words, has no words to find. Each two characters that stand together are a term, so
+/// a search for `郵便番号` finds it anywhere in a sentence.
+namespace marrow
+
+/// A term as it stands in a text, and where to go on. Terms of two characters overlap.
+@derive(Copy)
+pub struct Term { from: u64, end: u64, len: u64, next: u64 }
+
+/// Bytes of a word that are indexed and compared. A longer one, such as a long hash, goes by its start.
+const WORD_MAX: u64 = 40
+
+/// Whether an indexed word of `len` bytes may be the start of a longer one.
+pub fn is_cut(len: u64) -> bool { len + 3 >= WORD_MAX }
+
+/// How long a path on a Windows drive can be.
+const PATH_MOST: u64 = 260
+
+@inline
+fn is_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z')
+}
+
+/// Whether the backslash at `i` stands in a path that begins with a drive, such as `C:\repos`.
+priv fn is_in_drive(d: [u8], i: u64) -> bool {
+    let k = i
+    while k >= 2 && i - k < PATH_MOST && d[k] > ' ' && d[k] != '"' && d[k] != '\'' && d[k] != '`' {
+        if d[k] == '\\' && d[k - 1] == ':' && is_alnum(d[k - 2]) && (k == 2 || !is_alnum(d[k - 3])) { return true }
+        k -= 1
+    }
+    false
+}
+
+/// The character at `i` and its length in bytes. A byte that starts none counts as a character of its own.
+@inline
+priv fn char_at(d: [u8], i: u64) -> (u32, u64) {
+    let b = d[i].to_u32()
+    if b < 128 { return (b, 1) }
+    let left = d.len() - i
+    if b >= 0xc2 && b < 0xe0 && left > 1 { return (((b & 31) << 6) | (d[i + 1].to_u32() & 63), 2) }
+    if b >= 0xe0 && b < 0xf0 && left > 2 { return (((b & 15) << 12) | ((d[i + 1].to_u32() & 63) << 6) | (d[i + 2].to_u32() & 63), 3) }
+    if b >= 0xf0 && left > 3 { return (0xffff, 4) }
+    (0xffff, 1)
+}
+
+/// Bytes of the separator that starts at `i`, or 0 when a word goes on there. Curly quotes, dashes,
+/// arrows, symbols, underscores and emoji separate; accented and other letters do not.
+@inline
+priv fn gap_at(d: [u8], i: u64) -> u64 {
+    let b = d[i]
+    if b < 128 {
+        if is_alnum(b) { return 0 }
+        // An escaped line break inside quoted code is a break, not the letter n. In `C:\repos\new` there is none.
+        if b == '\\' && i + 1 < d.len() && (d[i + 1] == 'n' || d[i + 1] == 't' || d[i + 1] == 'r') { return if is_in_drive(d, i) { 1 } else { 2 } }
+        return 1
+    }
+    if b == 0xc2 { return 2 }
+    if b == 0xe2 { return 3 }
+    if b == 0xf0 { return 4 }
+    if b == 0xe3 || b == 0xef || b == 0xd8 || b == 0xe0 {
+        let (c, n) = char_at(d, i)
+        if is_mark(c) { return n }
+    }
+    0
+}
+
+/// Punctuation of other scripts, full width signs, and characters that only change how others look.
+priv fn is_mark(c: u32) -> bool {
+    (c >= 0x3000 && c <= 0x3004) || (c >= 0x3008 && c <= 0x3030) || (c >= 0x303d && c <= 0x303f) || c == 0x30fb ||
+        (c >= 0xff00 && c <= 0xff0f) || (c >= 0xff1a && c <= 0xff20) || (c >= 0xff3b && c <= 0xff40) || (c >= 0xff5b && c <= 0xff65) ||
+        (c >= 0xffe0 && c <= 0xffff) || (c >= 0xfe00 && c <= 0xfe6f) || c == 0xfeff ||
+        c == 0x60c || c == 0x61b || c == 0x61f || c == 0x964 || c == 0x965
+}
+
+/// Characters of scripts whose text can't be split at spaces.
+priv fn is_joined(c: u32) -> bool {
+    if c < 0xe00 { return false }
+    (c >= 0x3041 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7af) || (c >= 0x3005 && c <= 0x3007) || (c >= 0xf900 && c <= 0xfaff) ||
+        (c >= 0xff66 && c <= 0xff9f) || c < 0xf00 || (c >= 0x1000 && c <= 0x109f) || (c >= 0x1780 && c <= 0x17ff)
+}
+
+/// The plain letter for each Latin letter from U+00C0 and from U+1E00. A capital stands for two
+/// letters, `-` for a letter that stays. `×` is `x`, as in `10×`.
+const LATIN: str = "aaaaaaAceeeeiiiidnoooooxouuuuyTSaaaaaaAceeeeiiiidnooooo-ouuuuyTyaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiIIjjkkkllllllllllnnnnnnnnnooooooOOrrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs------------------f-------------oo-------------uu----------------------------aaiioouuuuuuuuuu-aaaaAA--ggkkoooo--j---gg--nnaaAAooaaaaeeeeiiiioooorrrruuuusstt--hh------aaeeooooooooyy----------------------------"
+const LATIN_MORE: str = "aabbbbbbccddddddddddeeeeeeeeeeffgghhhhhhhhhhiiiikkkkkkllllllllmmmmmmnnnnnnnnoooooooopppprrrrrrrrssssssssssttttttttuuuuuuuuuuvvvvwwwwwwwwwwxxxxyyzzzzzzhtwy----S-aaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeiiiioooooooooooooooooooooooouuuuuuuuuuuuuuyyyyyyyy------"
+
+/// Small letter without its accent, 0 for an accent that stands alone. Latin letters are done before.
+priv fn small(c: u32) -> u32 {
+    if c >= 0x300 && c <= 0x36f { return 0 }
+    if c >= 0x370 && c <= 0x3ff {
+        if c == 0x386 || c == 0x3ac { return 0x3b1 }
+        if c == 0x388 || c == 0x3ad { return 0x3b5 }
+        if c == 0x389 || c == 0x3ae { return 0x3b7 }
+        if c == 0x38a || c == 0x390 || c == 0x3aa || c == 0x3af || c == 0x3ca { return 0x3b9 }
+        if c == 0x38c || c == 0x3cc { return 0x3bf }
+        if c == 0x38e || c == 0x3ab || c == 0x3b0 || c == 0x3cb || c == 0x3cd { return 0x3c5 }
+        if c == 0x38f || c == 0x3ce { return 0x3c9 }
+        if c == 0x3c2 { return 0x3c3 }
+        return if c >= 0x391 && c <= 0x3a9 { c + 32 } else { c }
+    }
+    if c >= 0x400 && c <= 0x52f {
+        let low = if c < 0x410 { c + 80 } else if c < 0x430 { c + 32 } else if ((c >= 0x460 && c <= 0x481) || (c >= 0x48a && c <= 0x4bf) || c >= 0x4d0) && c % 2 == 0 { c + 1 } else { c }
+        // й, ё, ї, ў, ѓ, ќ
+        return if low == 0x439 { 0x438 } else if low == 0x450 || low == 0x451 { 0x435 } else if low == 0x457 { 0x456 } else if low == 0x45e { 0x443 } else if low == 0x453 { 0x433 } else if low == 0x45c { 0x43a } else { low }
+    }
+    if c >= 0x531 && c <= 0x556 { return c + 48 }
+    // Vowel signs of Hebrew and Arabic, which are mostly left out, and alef with its signs.
+    if (c >= 0x591 && c <= 0x5c7 && c != 0x5be) || c == 0x640 || (c >= 0x64b && c <= 0x65f) || c == 0x670 { return 0 }
+    if c == 0x622 || c == 0x623 || c == 0x625 { return 0x627 }
+    c
+}
+
+/// Adds `raw` as it is indexed to the `n` bytes in `low`. Returns the new length, or `n` when it has no room.
+priv fn put_small(raw: u32, mut low: [u8; 40], n: u64) -> u64 {
+    if raw == 0xffff { return n }
+    let c = if raw >= 0xff10 && raw <= 0xff5a { raw - 0xfee0 } else { raw }
+    if c < 128 {
+        if n < WORD_MAX { low[n] = std.text.ascii_lower(c.to_u8()); return n + 1 }
+        return n
+    }
+    let plain: u8 = if c >= 0xc0 && c < 0x250 { LATIN.byte((c - 0xc0).to_u64()) } else if c >= 0x1e00 && c < 0x1f00 { LATIN_MORE.byte((c - 0x1e00).to_u64()) } else { '-' }
+    if plain != '-' {
+        if plain >= 'a' {
+            if n < WORD_MAX { low[n] = plain; return n + 1 }
+            return n
+        }
+        if n + 2 > WORD_MAX { return n }
+        low[n] = if plain == 'S' { 's' } else if plain == 'A' { 'a' } else if plain == 'O' { 'o' } else if plain == 'T' { 't' } else { 'i' }
+        low[n + 1] = if plain == 'S' { 's' } else if plain == 'T' { 'h' } else if plain == 'I' { 'j' } else { 'e' }
+        return n + 2
+    }
+    let s = small(c)
+    if s == 0 { return n }
+    put_char(s, mut low, n)
+}
+
+@inline
+priv fn put_char(c: u32, mut low: [u8; 40], n: u64) -> u64 {
+    if c < 0x800 {
+        if n + 2 > WORD_MAX { return n }
+        low[n] = (0xc0 | (c >> 6)).to_u8()
+        low[n + 1] = (0x80 | (c & 63)).to_u8()
+        return n + 2
+    }
+    if n + 3 > WORD_MAX { return n }
+    low[n] = (0xe0 | (c >> 12)).to_u8()
+    low[n + 1] = (0x80 | ((c >> 6) & 63)).to_u8()
+    low[n + 2] = (0x80 | (c & 63)).to_u8()
+    n + 3
+}
+
+/// Whether the character before `at` belongs to a script without spaces.
+priv fn is_after_joined(d: [u8], at: u64) -> bool {
+    if at < 3 || d[at - 1] < 128 || d[at - 1] >= 192 || d[at - 3] < 0xe0 || d[at - 3] >= 0xf0 { return false }
+    let (c, _) = char_at(d, at - 3)
+    is_joined(c) && !is_mark(c)
+}
+
+/// The next term of `d` at or after `at`, written to `low` as it is indexed; `.None` at the end. Single
+/// letters are no terms.
+@inline
+pub fn next_term(d: [u8], at: u64, mut low: [u8; 40]) -> Option<Term> {
+    let i = at
+    loop {
+        while i < d.len() {
+            let g = gap_at(d, i)
+            if g == 0 { break }
+            i += g
+        }
+        if i >= d.len() { return .None }
+        let from = i
+        let n: u64 = 0
+        while i < d.len() && is_alnum(d[i]) {
+            if n < WORD_MAX { low[n] = std.text.ascii_lower(d[i]); n += 1 }
+            i += 1
+        }
+        if i < d.len() && d[i] >= 128 && gap_at(d, i) == 0 {
+            if other_term(d, from, i, n, mut low) is .Some(x) {
+                if x.len >= 2 { return .Some(x) }
+                i = x.next
+                continue
+            }
+        }
+        if n >= 2 { return .Some(Term { from, end: i, len: n, next: i }) }
+    }
+}
+
+/// The term that starts at `from`, of which the plain letters up to `at` are in `low`, `had` of them. Not inlined, since
+/// most text has only plain letters.
+priv fn other_term(d: [u8], from: u64, at: u64, had: u64, mut low: [u8; 40]) -> Option<Term> {
+    let i = at
+    let n = had
+    let full = false
+    while i < d.len() && gap_at(d, i) == 0 {
+        let (c, size) = char_at(d, i)
+        if is_joined(c) {
+            // What stands before is a word of its own.
+            if i > from { break }
+            let second = i + size
+            if second < d.len() && gap_at(d, second) == 0 {
+                let (c2, size2) = char_at(d, second)
+                if is_joined(c2) {
+                    n = put_char(c, mut low, 0)
+                    n = put_char(c2, mut low, n)
+                    return .Some(Term { from, end: second + size2, len: n, next: second })
+                }
+            }
+            // The last of several was in the term before.
+            if is_after_joined(d, i) { return .Some(Term { from, end: second, len: 0, next: second }) }
+            return .Some(Term { from, end: second, len: put_char(c, mut low, 0), next: second })
+        }
+        if !full {
+            let m = put_small(c, mut low, n)
+            if m == n && n + 3 > WORD_MAX { full = true }
+            n = m
+        }
+        i += size
+    }
+    .Some(Term { from, end: i, len: n, next: i })
+}

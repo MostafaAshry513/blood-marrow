@@ -189,7 +189,7 @@ fn conversation_key(id: str) -> u64 { std.hash.wyhash(std.bytes.of_str(id), 1) }
 
 struct Done { at: Vec<u64>, sources: Vec<Source>, parts: Vec<Part>, sum: Added, fault: str, kind: std.sys.IoKind, rewritten: Vec<u64> }
 
-const FORMAT: str = "marrow 8"
+const FORMAT: str = "marrow 9"
 /// The folder that holds only segments.
 pub const SEGMENTS: str = "segments"
 
