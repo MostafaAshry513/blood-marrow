@@ -318,6 +318,42 @@ test "an argument of several words is exact text" {
     }? }
 }
 
+test "when exact text stands nowhere the separate words are tried, and that is said" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("a"), said("the disk has no space left"))?
+        let out = h.run(["\"space left no\""])?
+        assert out.starts_with("Nothing with exactly \"space left no\". With the separate words:\n1. a ")
+        assert h.run(["\"space left no\"", "--session", "a"])?.contains("With the separate words:")
+        assert h.run(["\"space left no\"", "--mine"])?.contains("With the separate words:")
+        // Exact text elsewhere counts for more than its words here.
+        let far = h.run(["\"no space left\"", "--project", "shop"])?
+        assert far.starts_with("Nothing in folders named shop. From all projects:\n") && !far.contains("separate")
+        let both = h.run(["\"space left no\"", "--until", "2026-11-01"])?
+        assert both.starts_with("Nothing with exactly \"space left no\". With the separate words:\nNothing in those days. From all time:\n1. a ")
+        // A program that reads JSON gets only what it asked for.
+        assert h.hits(["\"space left no\""])?.len() == 0
+        let none = h.run(["\"purple otter\"", "--mine"])?
+        assert none.starts_with("Nothing found with exactly \"purple otter\". The separate words find nothing either.") && none.contains("--mine")
+        assert h.run(["disk", "no space left"])?.starts_with("1. a ")
+    }? }
+}
+
+test "the word search before a question in quotes is not part of it" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("a"), said("the disk has space, no walrus left"))?
+        let asked: Vec<Vec<str>> = [["search", "disk no space left"], ["search", "--limit", "3", "disk no space left"], ["search", "--mine", "disk no space left"], ["search", "disk no space left", "--days", "9999"]]
+        for args in asked {
+            let out = h.run(args)?
+            std.test.assert_msg(out.contains("no walrus left") && !out.contains("exactly"), out)
+        }
+        // Without quotes it can be one of the words.
+        put(h.file("b"), said("the search button is gone", session: "b"))?
+        assert h.hits(["search", "button"])?[0].session == "b" && h.hits(["search"])?.len() == 1
+        assert searches_in(std.bytes.of_str("marrow search \"disk no space left\" --mine"), ["marrow"]) == ["disk no space left"]
+        assert searches_in(std.bytes.of_str("marrow search button gone"), ["marrow"]) == ["search button gone"]
+    }? }
+}
+
 test "the year is shown when it is another" {
     provide { Real } { at_home { mut h =>
         put(h.file(), said("the walrus sings").replace("2026-12-01", "2019-12-01"))?

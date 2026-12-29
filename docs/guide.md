@@ -124,7 +124,7 @@ Each request gets one line back, in the same order: `{"id", "status", "out", "er
 
 **It drops most tool output.** Most of a transcript is tool output, repeated context and wrapping. Marrow drops nearly all of that while reading, masks what looks like a password or key, and packs the rest. The table under [What it keeps](#what-it-keeps) says exactly what stays.
 
-**It reads what is new before each search.** There is no server and no schedule. Before a search or a list, Marrow looks for transcripts that are new or have grown, and reads only the new part. It also compares a few kilobytes of the part it had read, to notice when a transcript was rewritten. If it can't write to its folder, or another Marrow is already reading, it searches what it has. `marrow stats` normally just shows what is stored. It updates the index too if removal is on or an upgrade or cleanup is due. New text goes into a new file, and a small catalog says which files count, so a run that is cut off keeps what it had finished, and the next one goes on from there.
+**It reads what is new before each search.** There is no server and no schedule. Before a search or a list, Marrow looks for transcripts that are new or have grown, and reads only the new part. It also compares a few kilobytes of the part it had read, to notice when a transcript was rewritten. If another Marrow is already reading, it waits for up to a second. If that isn't enough, or if it can't write to its folder, it searches what it has. `marrow stats` normally just shows what is stored. It updates the index too if removal is on or an upgrade or cleanup is due. New text goes into a new file, and a small catalog says which files count, so a run that is cut off keeps what it had finished, and the next one goes on from there.
 
 **It searches by word.** There is no model to download, and a search takes a fraction of a second. If you call a thing by a name that nobody used at the time, Marrow won't guess it. Agents get round that by trying other names.
 
@@ -134,7 +134,11 @@ Each request gets one line back, in the same order: `{"id", "status", "out", "er
 
 **It finds no transcripts.** It then names the folders it looked in. If yours are somewhere else, list them in `~/.marrow/roots`, along with any of the usual folders you want read too.
 
-**It finds nothing for my words.** Try other names for the same thing. Words in quotes must appear exactly as written, as in `marrow redis "connection refused"`, so leave the quotes out if you aren't sure of the text.
+**It finds nothing for my words.** Try other names for the same thing. Words in quotes must appear exactly as written, as in `marrow redis "connection refused"`, so leave the quotes out if you aren't sure of the text. When the quoted text stands nowhere, Marrow says so and shows what it finds for the separate words.
+
+**A long message is cut in the middle.** `marrow show ID LINE --full` prints all of it. That works after the transcript is deleted too, since Marrow keeps the text.
+
+**What is a subagent doing right now?** `marrow show ID --last 3` shows its last three texts, and `--since 20min` what came after that time. The ID can also be the name or path of the transcript.
 
 **Codex says that it cannot write in `~/.marrow`.** Codex runs commands in a sandbox that, unless you change it, lets them write only in the project and in temporary folders. Marrow then searches what it read before, so it finds everything but the newest messages. If it has never run outside the sandbox, there is nothing to search yet: run `marrow index` once in your own terminal. To let Codex read the newest messages too, add this to `~/.codex/config.toml`, with your own user folder:
 

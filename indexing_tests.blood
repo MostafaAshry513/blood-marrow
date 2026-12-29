@@ -641,7 +641,13 @@ fn Home.run_locked_out(h: Home, args: Vec<str>) -> str needs { Outside, std.test
     let lock = std.sys.Fs.open("${h.path}/lock", .ReadWriteCreate)?
     defer std.sys.close_quiet(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
-    h.refused(args)?
+    provide { NoWait } { h.refused(args)? }
+}
+
+/// A clock whose pauses are over at once, for a lock that nobody lets go of.
+layer NoWait: std.sys.Clock needs { std.sys.Clock } {
+    fn sleep(d: std.time.Duration) {}
+    ..
 }
 
 test "mistakes in the roots file stop the command" {
@@ -901,7 +907,7 @@ fn Home.locked_out(h: Home, args: Vec<str>) -> Ran needs { Outside } fails { std
     let lock = std.sys.Fs.open("${h.path}/lock", .ReadWriteCreate)?
     defer std.sys.close_quiet(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
-    h.ran(args)?
+    provide { NoWait } { h.ran(args)? }
 }
 
 /// Fails `open` on `open_at` and `stat` on `stat_at` with permission denied.

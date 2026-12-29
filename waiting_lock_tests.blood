@@ -19,3 +19,52 @@ test "a waiting index in use stays where the writer has it" {
         assert h.finds("marmot")? && !std.sys.Fs.exists(dir)?
     }? }
 }
+
+/// What a search for `word` says while another run holds the lock and lets go of it 150 milliseconds later.
+fn Home.finds_after_wait(h: Home, word: str) -> str needs { Outside } {
+    let held = "${h.path}/held"
+    let ran = std.tasks.par_map_dynamic([true, false], 1) { holds =>
+        try {
+            if holds { h.hold(held)?; "" } else {
+                while !std.sys.Fs.exists(held)? { tick() }
+                let r = h.ran([word.clone()])?
+                "${r.err}${r.out}"
+            }
+        } catch { std.sys.IoError { .. } => "failed", std.Malformed { .. } => "failed" }
+    }
+    "${ran[0]}${ran[1]}"
+}
+
+/// Holds the lock for a while, and makes the file `held` once it has it.
+fn Home.hold(h: Home, held: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("${h.path}/lock", .ReadWriteCreate)?
+    defer std.sys.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    put(held, "")?
+    for _ in 0..15u64 { tick() }
+}
+
+test "a search waits for another run that is almost done" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("the walrus sings"))?
+        h.run(["index"])?
+        put(h.file("b"), said("the heron came", session: "b"))?
+        let said = h.finds_after_wait("heron")
+        std.test.assert_msg(said.contains("the heron came") && !said.contains("another run"), said)
+    }? }
+}
+
+/// What six searches for `word` say that start together.
+fn Home.search_together(h: Home, word: str) -> Vec<str> needs { Outside } {
+    let each: Vec<u64> = [n for n in 0..6]
+    std.tasks.par_map_dynamic(each, 1) { _ => try { let r = h.ran([word.clone()])?; "${r.err}${r.out}" } catch { std.Malformed { .. } => "failed" } }
+}
+
+test "searches that start together all see the newest messages" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("the walrus sings"))?
+        h.run(["index"])?
+        put(h.file("b"), said("the heron came", session: "b"))?
+        for r in h.search_together("heron") { std.test.assert_msg(r.contains("the heron came") && !r.contains("another run"), r) }
+    }? }
+}

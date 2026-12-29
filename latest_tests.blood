@@ -1,0 +1,161 @@
+/// The end of a session, what came after a time, long texts whole, and transcripts named by their file.
+namespace marrow
+
+/// A line that was written at `at`, as `10:05`.
+fn at_time(line: str, at: str) -> str { line.replace("T10:00:00.000Z", "T$at:00.000Z") }
+
+/// A session with a subagent that has worked for a while.
+fn Home.at_work(h: Home) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    put(h.file("notebook"), "${said("plan the trip", session: "notebook")}${at_time(said("The trip is planned.", role: "assistant", session: "notebook"), "12:00")}")?
+    let path = h.file("agent-f45a8801")
+    let lines = [
+        said("pack the tent", session: "notebook"),
+        at_time(said("I start with the poles.", role: "assistant", session: "notebook"), "10:05"),
+        at_time(called("one", "count poles"), "10:10"),
+        at_time(gave("one", "nine poles"), "10:11"),
+        at_time(said("The tent is packed. ${"Every peg was cleaned. ".repeat(400)}The bag is by the door.", role: "assistant", session: "notebook"), "10:20"),
+    ]
+    let text = ""
+    for l in lines { text.push("{\"agentId\": \"f45a8801\", ${l.replace("\"sessionId\": \"a\"", "\"sessionId\": \"notebook\"")[1..]}") }
+    put(path, text)?
+    path
+}
+
+test "the last texts of a transcript are shown, the newest answer at length" {
+    provide { Real } { at_home { mut h =>
+        let _ = h.at_work()?
+        let two = h.run(["show", "f45a8801", "--last", "2"])?
+        assert two.contains("[... 3 before these]") && two.contains("4 output: nine poles") && two.contains("5 agent: The tent is packed.")
+        assert two.contains("The bag is by the door.") && !two.contains("count poles")
+        assert two.contains("\n[... --full prints all ") && two.len() < 6_000
+        let one = h.run(["show", "f45a8801", "--last=1"])?
+        assert one.contains("[... 4 before this]") && !one.contains("nine poles")
+        let all = h.run(["show", "f45a8801", "--last", "99"])?
+        assert !all.contains(" before ") && all.contains("1 brief: pack the tent") && all.contains("3 tool: Bash count poles")
+        let whole = h.run(["show", "f45a8801", "--last", "1", "--full"])?
+        assert whole.count("Every peg was cleaned.") == 400 && !whole.contains("--full")
+        assert h.run(["show", "f45a8801", "--last", "3", "--mine"])?.ends_with("1 brief: pack the tent\n\n")
+    }? }
+}
+
+test "only what came after a time is shown" {
+    provide { Real } { at_home { mut h =>
+        let _ = h.at_work()?
+        let late = h.run(["show", "f45a8801", "--since", "2026-12-01T10:15:00Z"])?
+        assert late.contains("5 agent: The tent is packed.") && !late.contains("pack the tent\n5") && !late.contains("poles")
+        // Between the two there is nothing but a tool step, and that is said too.
+        put(h.file("agent-0a11b2c3"), "{\"agentId\": \"0a11b2c3\", ${said("fold the map", session: "notebook")[1..]}{\"agentId\": \"0a11b2c3\", ${at_time(called("two", "find map"), "11:00").replace("\"sessionId\": \"a\"", "\"sessionId\": \"notebook\"")[1..]}")?
+        assert h.run(["show", "0a11b2c3", "--since", "2026-12-01T10:30:00Z"])?.contains("2 tool: Bash find map")
+        let none = h.run(["show", "f45a8801", "--since", "2026-12-02"])?
+        assert none.contains("Nothing since then. The last text is from ") && !none.contains("The tent is packed")
+        assert h.run(["show", "f45a8801", "--since", "1 Dec 2026", "--last", "1"])?.contains("5 agent:")
+    }? }
+}
+
+test "the end of a session that goes on in another transcript is there" {
+    provide { Real } { at_home { mut h =>
+        put(h.file("notebook"), said("keep the red bottle", session: "notebook"))?
+        put(h.file("appendix"), at_time(said("choose the blue bottle", session: "notebook"), "11:00"))?
+        let last = h.run(["show", "notebook", "--last", "1"])?
+        assert last.starts_with("appendix  ") && last.contains("blue bottle") && !last.contains("red bottle")
+        // A subagent, or a part that was asked for by its name, is taken as it is.
+        put(h.file("later"), at_time(said("fill the green bottle", session: "notebook"), "12:00"))?
+        assert h.run(["show", "appendix", "--last", "1"])?.contains("blue bottle")
+        assert h.run(["show", "notebook"])?.contains("red bottle")
+    }? }
+}
+
+test "a long line is printed whole when asked, and its neighbors are not" {
+    provide { Real } { at_home { mut h =>
+        let long = "start ${"walrus ".repeat(3000)}middle ${"walrus ".repeat(3000)}end"
+        put(h.file(), "${said(long)}${said("The heron. ${"More of it. ".repeat(300)}", role: "assistant")}")?
+        let cut = h.run(["show", "a", "1"])?
+        assert cut.contains("[... --full prints all ${long.len()} bytes]") && !cut.contains("middle")
+        let whole = h.run(["show", "a", "1", "--full"])?
+        assert whole.contains(long) && whole.contains("2 agent: The heron.") && whole.contains("bytes")
+        assert whole.count("More of it.") < 100
+        assert h.run(["show", "a", "1", "middle", "--full", "--around", "0"])?.contains(long)
+        assert h.run(["show", "a", "1", "middle", "--around", "0"])?.contains("--full prints all ")
+        // The index still has it when the transcript is gone, and says how to get it.
+        std.sys.Fs.remove(h.file())?
+        assert h.refused(["raw", "a", "1"])?.contains("marrow show a 1 --full")
+        assert h.run(["show", "a", "1", "--full"])?.contains(long)
+    }? }
+}
+
+test "a transcript can be named by its file" {
+    provide { Real } { at_home { mut h =>
+        let path = h.at_work()?
+        for name in [path, "agent-f45a8801.jsonl", "agent-f45a8801", "agent-f45a", "/tmp/tasks/f45a8801.output", "subagents/agent-f45a8801.jsonl"] {
+            let page = h.run(["show", name.clone(), "--last", "1"])?
+            std.test.assert_msg(page.starts_with("f45a8801  ") && page.contains("The tent is packed."), "$name: $page")
+            assert h.hits(["poles", "--session", name.clone()])?.len() == 1
+        }
+        assert h.run(["show", h.file("notebook")])?.starts_with("notebook  ")
+        assert h.run(["raw", h.file("notebook"), "1"])?.contains("plan the trip")
+        let why = h.refused(["show", h.file("other")])?
+        assert why.contains("no session has the id ${h.file("other")}")
+        // Neither a file nor a session goes by nothing but an ending.
+        for bad in [".jsonl", "agent-", "/"] { assert h.refused(["show", bad.clone()])?.contains("no session has the id") }
+    }? }
+}
+
+test "two transcripts with one file name are told apart by their path" {
+    provide { Real } { at_home { mut h =>
+        let other = "${h.path}/other/-tmp-demo"
+        std.sys.Fs.make_dir_all(other)?
+        h.roots([("home", "claude", std.path.parent(h.src)?), ("work", "claude", std.path.parent(other)?)])?
+        put(h.file("notebook"), said("use the kitchen", session: "notebook"))?
+        put("$other/notebook.jsonl", said("use the workbench", session: "notebook"))?
+        let page = h.run(["show", "$other/notebook.jsonl"])?
+        assert page.starts_with("work/notebook  ") && page.contains("workbench")
+        let why = h.refused(["show", "notebook.jsonl"])?
+        assert why.contains("home/notebook") && why.contains("work/notebook")
+    }? }
+}
+
+test "a Codex and a Pi transcript can be named by their file" {
+    provide { Real } { at_home { mut h =>
+        let pi = "${h.path}/pi"
+        std.sys.Fs.make_dir_all("$pi/--tmp-demo--")?
+        h.roots([("me", "codex", h.src.clone()), ("me", "pi", pi.clone())])?
+        let name = "rollout-2026-12-01T10-00-00-$FIRST"
+        put(h.file(name), "${codex_start("\"id\": \"$FIRST\"")}${typed("count the bronze pulleys")}")?
+        assert h.run(["show", "$name.jsonl"])?.starts_with("$FIRST  ") && h.run(["show", name])?.contains("bronze")
+    }? }
+}
+
+test "the session that is asking can be shown" {
+    provide { Real } { at_home { mut h =>
+        let _ = h.at_work()?
+        assert h.refused(["show", "this", "--last", "1"])?.contains("not known here")
+        h.env = [("CLAUDE_CODE_SESSION_ID", "notebook")]
+        let page = h.run(["show", "this", "--last", "1"])?
+        assert page.starts_with("notebook  ") && page.contains("The trip is planned.")
+    }? }
+}
+
+test "options of show that leave nothing to do together are refused" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("the walrus sings"))?
+        assert h.refused(["show", "a", "1", "--last", "2"])?.contains("leave out 1")
+        assert h.refused(["show", "a", "1", "--since", "2h"])?.contains("leave out 1")
+        assert h.refused(["show", "a", "--full"])?.contains("marrow show a LINE --full")
+        assert h.refused(["show", "a", "--last", "0"])?.contains("at least 1")
+        assert h.refused(["show", "a", "--since", "someday"])?.contains("is not a day")
+    }? }
+}
+
+test "transcripts are listed for scripts by time, folder and account" {
+    provide { Real } { at_home { mut h =>
+        put(h.file(), said("the walrus sings"))?
+        put(h.file("b"), said("the heron came", session: "b").replace(STAMP, now_stamp()).replace("/tmp/demo", "/tmp/forge"))?
+        assert h.run(["files"])?.lines().len() == 2
+        let recent = h.run(["files", "--since", "20min"])?
+        assert recent.lines().len() == 1 && recent.contains("/b.jsonl")
+        assert h.run(["files", "--days", "1"])? == recent && h.run(["files", "--project", "forge"])? == recent
+        assert h.run(["files", "--until", "2026-12-02"])?.contains("/a.jsonl") && h.run(["files", "--until", "2026-12-02"])?.lines().len() == 1
+        assert h.run(["files", "--account", "me"])?.lines().len() == 2 && h.run(["files", "--since", "1min", "--project", "demo"])? == ""
+        assert h.refused(["files", "--account", "you"])?.contains("no transcript is from an account")
+    }? }
+}

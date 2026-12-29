@@ -173,14 +173,14 @@ priv fn command_name(word: [u8]) -> bool {
     }
 }
 
-/// Appends `d`, or its first `head` and last `tail` bytes with the full size between them.
-pub fn put_ends(d: [u8], head: u64, tail: u64, mut out: std.bytes.Bytes) {
+/// Appends `d`, or its first `head` and last `tail` bytes with the full size between them, after `how`.
+pub fn put_ends(d: [u8], head: u64, tail: u64, mut out: std.bytes.Bytes, how: str = "") {
     if d.len() <= head + tail + 32 {
         out.push_bytes(d)
         return
     }
     out.push_bytes(d[0..clear_cut(d, head, false)])
-    out.push_str("\n[... ")
+    out.push_str("\n[... $how")
     out.push_u64(d.len())
     out.push_str(" bytes]\n")
     if tail > 0 { out.push_bytes(d[clear_cut(d, d.len() - tail, true)..d.len()]) }

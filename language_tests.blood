@@ -69,7 +69,8 @@ test "words are found inside a sentence without spaces, and marked where they st
             std.test.assert_msg(h.run(["find", words.clone()])?.contains("1. $id"), "$words should find $id")
         }
         for words in ["\"番号郵便\"", "\"全国版\""] {
-            std.test.assert_msg(!h.run(["find", words.clone()])?.contains("1. "), "$words stands nowhere")
+            std.test.assert_msg(h.hits(["find", words.clone()])?.len() == 0, "$words stands nowhere")
+            assert h.run(["find", words.clone()])?.starts_with("Nothing with exactly $words. With the separate words:\n")
         }
     }? }
 }

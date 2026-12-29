@@ -27,7 +27,7 @@ marrow disk cleanup docker volumes --session this            # only inside this 
 
 **Write 6 to 12 words, not 2 or 3.** Name the thing, add other names it may have gone by, and say what happened to it. Every word that fits helps and one that doesn't costs little, since a session need not hold them all.
 
-- Quoted text must appear exactly, so use quotes only for text you know, such as an error message: `marrow redis "connection refused"`. Don't quote ordinary phrases. Quotes around the whole search do nothing.
+- Quoted text must appear exactly, so use quotes only for text you know, such as an error message: `marrow redis "connection refused"`. Don't quote ordinary phrases. Quotes around the whole search do nothing. When the quoted text stands nowhere, `marrow` says so and shows what it finds for the separate words.
 - Names such as `docker-compose` or `build.zig` rank higher when they appear whole. They need no quotes.
 - Filters: `--since 3w`, `--until "30 Nov"` (or `2026-11-30`), `--days N`, `--project NAME` (part of the folder the session ran in), and `--account NAME` if the person named their accounts. Work on a project is often done from another folder, so try without `--project` first.
 - Your own session is left out unless you pass `--own` or `--session this`.
@@ -47,13 +47,18 @@ The first result shows its best passages and how the work ended; the others show
 ```bash
 marrow show 1f0c9a52 2               # that line and the texts around it
 marrow show 1f0c9a52 2 retry limit --around 0  # look near these words on a long line
+marrow show 1f0c9a52 2 --full        # that line whole, however long it is
 marrow show 1f0c9a52                 # each request and the last answer to it
 marrow show 1f0c9a52 cookie login    # the same, with what fits these words first
+marrow show 1f0c9a52 --last 3        # the last 3 texts: how it ended, or what it is doing now
+marrow show 1f0c9a52 --since 2h      # only what came after; also 20min, 3d, "1 Dec"
 marrow list --project shop           # recent sessions; also --since, --until, --account
 marrow raw 1f0c9a52 2                # the original transcript line, as JSON
 ```
 
-On long lines, `show` prints the two ends. Give words after the line number to see the part around a match too. Use `--around 0` to leave out neighboring texts.
+On long lines, `show` prints the two ends. Give words after the line number to see the part around a match too, or `--full` for all of it. Use `--around 0` to leave out neighboring texts.
+
+In place of the id, `show` and `--session` also take the file name or path of a transcript, such as `agent-1f0c9a52.jsonl`, or `this` for your own session. To see what a subagent of yours did or is doing, use `marrow show ID --last 3` rather than reading its transcript.
 
 Tool results are stored as their two ends plus a few telling lines. `raw` has the middle, while the transcript is still on this machine. Tool inputs, including written files, are stored whole up to 200 KB.
 
@@ -70,7 +75,7 @@ Each topic has the words that were searched for together, how many sessions and 
 
 ## JSON
 
-`--json` prints an array of `{id, session, title, first, project, folder, branch, agent, account, from, to, path, passages}`; each passage is `{id, path, line, at, role, text}`, and `marrow show` takes its `id` and `line`. Times are seconds since 1970. `marrow files` prints every transcript as one JSON object per line.
+`--json` prints an array of `{id, session, title, first, project, folder, branch, agent, account, from, to, path, passages}`; each passage is `{id, path, line, at, role, text}`, and `marrow show` takes its `id` and `line`. Times are seconds since 1970. With `--json`, quoted text that stands nowhere gives an empty array. `marrow files` prints every transcript as one JSON object per line, and takes the filters too: `marrow files --since 12h`.
 
 ## Good habits
 

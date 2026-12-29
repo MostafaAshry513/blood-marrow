@@ -2098,8 +2098,8 @@ pub fn passage(d: [u8], q: Query, width: u64) -> str {
     out.to_str() ?? ""
 }
 
-/// Appends a long text keeping its head, the region around the best match for `q`, and its tail.
-pub fn put_focused(d: [u8], q: Query, head: u64, mid_w: u64, tail: u64, mut out: std.bytes.Bytes) {
+/// Appends a long text keeping its head, the region around the best match for `q`, and its tail. `how` stands before its size.
+pub fn put_focused(d: [u8], q: Query, head: u64, mid_w: u64, tail: u64, mut out: std.bytes.Bytes, how: str = "") {
     if d.len() <= head + mid_w + tail + 64 { out.push_bytes(d); return }
     let at = d.len()
     for e in q.exact { let p = find_fold(d, std.bytes.of_str(e)); if p < at { at = p } }
@@ -2108,7 +2108,7 @@ pub fn put_focused(d: [u8], q: Query, head: u64, mid_w: u64, tail: u64, mut out:
         let (pos, _) = best_window(spots, weights, mid_w * 3 / 4, 0, 0)
         if pos < d.len() { at = pos }
     }
-    if at >= d.len() { put_ends(d, head + mid_w / 2, tail, mut out); return }
+    if at >= d.len() { put_ends(d, head + mid_w / 2, tail, mut out, how); return }
     let mid_lo = opening(d, at, mid_w)
     let mid_hi = clear_cut(d, std.num.min(d.len(), mid_lo + mid_w), false)
     if mid_hi <= at { mid_hi = floor_cut(d, mid_lo + mid_w) }
@@ -2122,7 +2122,7 @@ pub fn put_focused(d: [u8], q: Query, head: u64, mid_w: u64, tail: u64, mut out:
     if mid_hi + tail + 64 >= d.len() { mid_hi = d.len() }
     out.push_bytes(d[mid_lo..mid_hi])
     if mid_hi < d.len() {
-        out.push_str("\n[... ${d.len()} bytes]\n")
+        out.push_str("\n[... $how${d.len()} bytes]\n")
         out.push_bytes(d[clear_cut(d, d.len() - tail, true)..d.len()])
     }
 }

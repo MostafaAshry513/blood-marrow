@@ -151,9 +151,12 @@ pub struct Find {
 @derive(cli.Command)
 @cli.Command(name: "marrow show")
 pub struct Show {
-    @cli.Command(positional: true, value_name: "ID LINE WORDS", help: "A session id; then, if you like, a line number, words to look for first, or both") what: Vec<str>,
+    @cli.Command(positional: true, value_name: "ID LINE WORDS", help: "A session id, or the file name or path of a transcript; then, if you like, a line number, words to look for first, or both") what: Vec<str>,
     @cli.Command(last_wins: true, default: "5", value_name: "N", help: "Texts to show on each side of LINE") around: u64,
     @cli.Command(help: "Only what the person typed") mine: bool,
+    @cli.Command(last_wins: true, value_name: "N", help: "Only the last N texts, tool steps included") last: Option<u64>,
+    @cli.Command(last_wins: true, value_name: "DATE", help: "Only what came after: 2h, 3d, 2026-12-01, \"1 Dec\"") since: Option<str>,
+    @cli.Command(help: "Print LINE, or the texts of --last, whole, however long they are") full: bool,
 }
 
 /// `marrow raw ID LINE`: the original transcript line, whole.
@@ -205,13 +208,16 @@ Search
 
 Read
   marrow show ID LINE     that line and nearby texts. Add WORDS to focus a long line on a match
+                          --full prints a long line whole
   marrow show ID          a session's requests and answers, with --mine only the requests; add WORDS to see what fits them first
+                          --last N shows the last N texts instead, --since 2h only what came after
+                          ID can also be a transcript's file name or path, or `this` for the session that is asking
   marrow list             sessions of the last 7 days, or of the days you give; --limit N (40)
   marrow raw ID LINE      the original line of the transcript, as JSON
   marrow again            what agents looked up in several sessions, most often first
 
 Search, list and again also take
-  --since DAY  --until DAY   2026-12-01, "1 Dec", yesterday, or how long ago: 10d, 3w, 2m, 1y
+  --since DAY  --until DAY   2026-12-01, "1 Dec", yesterday, or how long ago: 12h, 10d, 3w, 2m, 1y
   --days N                only the last N days
   --project NAME          only sessions whose folder has NAME in it
   --account NAME          only one account, as named in ~/.marrow/roots
@@ -221,7 +227,7 @@ Look after it
   marrow index            read what is new now and say how much; --fresh reads every transcript again
   marrow import DIR       read copies of transcripts, such as an unpacked backup
   marrow stats            what is stored
-  marrow files            every transcript as a line of JSON, for scripts
+  marrow files            every transcript as a line of JSON, for scripts; also takes --since, --until, --days, --project, --account
   marrow batch            answer many searches and `show` calls in one run, for programs
   marrow forget ID...     take a session out of the index for good. Without --yes it only shows what would go
   marrow forget --deleted show missing transcripts and their text counts. Add --yes to take them out
@@ -257,7 +263,21 @@ priv fn say_incomplete(c: Catalog) needs { std.sys.Fs, std.sys.Stdio } {
 
 priv fn still_holds(dir: str) -> str { "$dir can still hold the text. This version of marrow can't clean it. Check it separately" }
 
-/// Reads new transcripts. When another run is already doing so, a quick refresh leaves it at that and
+/// How often a search asks for the lock that another run has, every 10 milliseconds, so for about a second. Searches that
+/// start together then all see the newest messages, and a long read, such as the first, holds none of them up for longer.
+const TRIES: u64 = 100
+
+/// Takes `lock`, waiting a little for another run to let go of it. Says whether that worked.
+priv fn lock_soon(lock: std.os.Fd) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for _ in 0..TRIES {
+        let busy = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; return true } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+        if !busy { return false }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+/// Reads new transcripts. When another run is still doing so after about a second, a quick refresh leaves it at that and
 /// the others wait.
 priv fn update(home: str, effort: Effort, copies: Copies, removal: Removal = Removal {}) -> Option<(Added, Catalog)>
     needs { Machine, std.os.Libc, Bulk, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
@@ -266,8 +286,7 @@ priv fn update(home: str, effort: Effort, copies: Copies, removal: Removal = Rem
     defer std.sys.close_quiet(move lock)
     if !(effort is .Quick) { std.sys.Fs.lock(lock, .Exclusive)? }
     else {
-        let got = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
-        if !got {
+        if !lock_soon(lock) {
             if !std.sys.Fs.exists("$home/catalog")? || !(kind_at(home)? is .Own) {
                 fail Refused { why: "another run has just begun to make the index; try again in a minute" }
             }
@@ -501,7 +520,7 @@ priv fn dated(month: u64, day: u64, year: str) -> str needs { std.sys.Clock } {
 /// The start of the day that `s` names, or an exact time, and whether it is a whole day. A day can be written
 /// `2026-12-03`, `12-03`, `3 Dec` or `3 Dec 2025`, as results show it.
 priv fn day_in(s: str) -> (u32, bool) needs { std.sys.Clock } fails { marrow.Refused } {
-    let none = Refused { why: "\"$s\" is not a day. Write 2026-12-01, \"1 Dec\", today or yesterday, or how long ago: 10d, 3w, 2m, 1y" }
+    let none = Refused { why: "\"$s\" is not a day. Write 2026-12-01, \"1 Dec\", today or yesterday, or how long ago: 12h, 10d, 3w, 2m, 1y" }
     let text = lowered(s.trim())
     if text == "today" || text == "yesterday" {
         let start = midnight(local(std.sys.Clock.wall().ns)[0..10]) ?? 0
@@ -578,7 +597,7 @@ priv fn ago(days: u64) -> u32 needs { std.sys.Clock } {
     if days >= now / 86_400 { 0 } else { (now - days * 86_400).to_u32() }
 }
 
-/// How long ago `s` says, as `10d`, `3w`, `2m`, `1y`, `3 months` or `2 weeks ago`.
+/// How long ago `s` says, as `20min`, `12h`, `10d`, `3w`, `2m`, `1y`, `3 months` or `2 weeks ago`.
 priv fn age_in(s: str) -> Option<u32> needs { std.sys.Clock } {
     let text = lowered(s).replace(" ago", "").trim().clone()
     let n: u64 = 0
@@ -589,7 +608,9 @@ priv fn age_in(s: str) -> Option<u32> needs { std.sys.Clock } {
     for (name, days) in [("d", 1u64), ("day", 1), ("days", 1), ("w", 7), ("week", 7), ("weeks", 7), ("m", 30), ("mo", 30), ("month", 30), ("months", 30), ("y", 365), ("year", 365), ("years", 365)] {
         if name == unit { return .Some(ago(count * days)) }
     }
-    if unit == "h" || unit == "hour" || unit == "hours" { return .Some((seconds_now() - std.num.min(count * 3600, seconds_now())).to_u32()) }
+    for (name, seconds) in [("min", 60u64), ("mins", 60), ("minute", 60), ("minutes", 60), ("h", 3600), ("hour", 3600), ("hours", 3600)] {
+        if name == unit { return .Some((seconds_now() - std.num.min(count * seconds, seconds_now())).to_u32()) }
+    }
     .None
 }
 
@@ -646,6 +667,29 @@ fn narrow(mut q: Query, days: Option<u64>, since: Option<str>, until: Option<str
     if account is .Some(a) { q.account = a.clone() }
 }
 
+/// What `q` finds without the project, and then without the days, that it was kept to. Says so in `out`. `own` says that
+/// the session that is asking has a match.
+priv fn widened(c: Catalog, segs: Vec<Segment>, mut q: Query, own: bool, mut out: std.bytes.Bytes) -> Vec<Found>
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Damaged } {
+    let found: Vec<Found> = []
+    if q.within.len() > 0 { return found }
+    let none = if own { "No other matches" } else { "Nothing" }
+    if q.project.len() > 0 {
+        out.push_str("$none in folders named ${q.project}. From all projects:\n")
+        q.project = ""
+        found = search(c, segs, mut q)?
+    }
+    if found.len() == 0 && (q.since > 0 || q.until < u32.MAX) {
+        out.push_str("$none in those days. From all time:\n")
+        q.since = 0
+        q.until = u32.MAX
+        found = search(c, segs, mut q)?
+    }
+    found
+}
+
+priv fn in_quotes(texts: Vec<str>) -> str { "\"${std.text.join(texts, "\" and \"")}\"" }
+
 priv fn find(home: str, move have: Option<Catalog>, f: Find)
     needs { Machine, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused } {
     let q = Query.new()
@@ -685,9 +729,7 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
         }
     }
     if f.session is .Some(id) {
-        let own = own_session()
-        if id == "this" && own.len() == 0 { fail Refused { why: "which session is asking is not known here; give its id, which marrow list shows" } }
-        let (g, at) = locate(mut c, if id == "this" { own } else { id.clone() }) catch {
+        let (g, at) = locate(mut c, id) catch {
             Refused { why } => { c.check.report(home); fail Refused { why } }
         }
         q.within = if c.sources[at].sub.len() > 0 || c.sources[at].part { [at] } else { g }
@@ -708,26 +750,31 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
         // JSON needs the full scan for lower-scoring copies in `also`.
         q.quote_limit = most
     }
+    let asked = q.clone()
     let found = search(c, segs, mut q)?
     // The suggested command keeps the original filters, even if we widen the other results.
     let own_score = q.own_score
     q.check_own = false
     let out = std.bytes.Bytes.new()
-    // No other session matched. Widening the search can save the next try.
-    if found.len() == 0 && !f.json && q.within.len() == 0 {
-        let none = if own_score > 0.0 { "No other matches" } else { "Nothing" }
-        if q.project.len() > 0 {
-            out.push_str("$none in folders named ${q.project}. From all projects:\n")
-            q.project = ""
+    let apart = false
+    // No other session matched. Widening the search can save the next try. JSON has no place to say so.
+    if found.len() == 0 && !f.json {
+        found = widened(c, segs, mut q, own_score > 0.0, mut out)?
+        if found.len() == 0 && asked.exact.len() > 0 {
+            apart = true
+            out.clear()
+            out.push_str("${if own_score > 0.0 { "No other matches" } else { "Nothing" }} with exactly ${in_quotes(asked.exact)}. With the separate words:\n")
+            let words = Query.new()
+            words.ask(asked_in(f.words).replace("\"", " "))
+            q.names = words.names.clone()
+            q.exact = []
+            q.project = asked.project.clone()
+            q.since = asked.since
+            q.until = asked.until
             found = search(c, segs, mut q)?
+            if found.len() == 0 { found = widened(c, segs, mut q, false, mut out)? }
         }
-        if found.len() == 0 && (q.since > 0 || q.until < u32.MAX) {
-            out.push_str("$none in those days. From all time:\n")
-            q.since = 0
-            q.until = u32.MAX
-            found = search(c, segs, mut q)?
-        }
-        if found.len() == 0 { out.clear() }
+        if found.len() == 0 { out.clear(); q.exact = asked.exact.clone() }
     }
     if found.len() == 0 { c.check.report(home) }
     for hit in found { tell_apart(mut c, hit.sources) }
@@ -761,7 +808,7 @@ priv fn find(home: str, move have: Option<Catalog>, f: Find)
             show_budgeted(c, segs, mut cache, found, q, mut u, mut out)?
         }
     }
-    if own_score > 0.0 && (found.len() == 0 || own_score > found[0].score) {
+    if own_score > 0.0 && (found.len() == 0 || apart || own_score > found[0].score) {
         let what = if found.len() == 0 { "a match" } else { "a closer match" }
         out.push_str("This session has $what. Search it with --session this or include it with --own.\n")
     }
@@ -998,7 +1045,7 @@ pub fn nothing(q: Query, words: Vec<str>) -> str {
     if q.only == 'm' { drop.push("--mine") }
     if q.only == 'c' { drop.push("--commands") }
     let less = if drop.len() > 0 { ", or leave out ${std.text.join(drop, " and ")}" } else { "" }
-    if q.exact.len() > 0 { return "Nothing found with exactly \"${std.text.join(q.exact, "\" and \"")}\". Search for the words without quotes$less.\n" }
+    if q.exact.len() > 0 { return "Nothing found with exactly ${in_quotes(q.exact)}. The separate words find nothing either. Try other names for the same thing$less.\n" }
     // With other words, only an id makes it likely.
     if (words.len() == 1 || words.len() == 2 && has_digit(words[1])) && meant(words[0]) is .Some(name) {
         return "Nothing found. Did you mean marrow ${std.text.join([if k == 0 { name.clone() } else { words[k].clone() } for k in 0..words.len()], " ")}?\n"
@@ -1105,10 +1152,57 @@ priv fn several(c: Catalog, all: Vec<Vec<u64>>, id: str, files: Vec<u64> = []) -
     Refused { why: "$reason:$which${if total > 5 { "\n  ..." } else { "" }}" }
 }
 
-/// The one session `id` names, and the transcript within it.
-priv fn locate(mut c: Catalog, id: str) -> (Vec<u64>, u64) fails { marrow.Refused } {
+/// The name of the file at `path` without its endings. Claude Code gives the output of a subagent as `ID.output`.
+priv fn file_stem(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    for end in [".zst", ".jsonl", ".output"] { if name.ends_with(end) { name = name[0..name.len() - end.len()].clone() } }
+    name
+}
+
+/// The transcripts that `given` names by path, or else by file name, each with those of its session.
+priv fn by_file(c: Catalog, given: str) -> Vec<(Vec<u64>, u64)> {
+    let path = given_path(given)
+    let name = file_stem(path)
+    let out: Vec<(Vec<u64>, u64)> = []
+    for g in sessions(c) { for i in g {
+        if c.sources[i].path == path { return [(g.clone(), i)] }
+        // The files of agy all have one name.
+        if name.len() > 0 && !(c.sources[i].agent is .Agy) && file_stem(c.sources[i].path) == name { out.push((g.clone(), i)) }
+    } }
+    out
+}
+
+/// Whether `given` ends with an id of `s`, not with the name of its file.
+priv fn goes_by(s: Source, given: str) -> bool {
+    let parts = given.split("/")
+    let id = parts[parts.len() - 1].clone()
+    fits(s.session, id) || fits(s.sub, id) || is_file_id(s, id)
+}
+
+/// The whole id of the transcript `at`, for commands to go on with it.
+priv fn full_id(c: Catalog, at: u64) -> str {
+    let s = c.sources[at].clone()
+    let id = if s.sub.len() > 0 { s.sub.clone() } else if s.part { file_id(s) } else { whole_id(s) }
+    if part_id(c, s).starts_with("${s.account}/") { "${s.account}/$id" } else { id }
+}
+
+/// The one session `given` names, and the transcript within it. It can be an id, `this` for the session that is asking,
+/// or the path or the name of a transcript.
+priv fn locate(mut c: Catalog, given: str) -> (Vec<u64>, u64) needs { std.sys.Env } fails { marrow.Refused } {
+    let id = if given == "this" { own_session() } else { given.clone() }
+    if id.len() == 0 && given == "this" { fail Refused { why: "which session is asking is not known here; give its id, which marrow list shows" } }
     let all = named(c, id)
-    if all.len() == 0 { fail Refused { why: "no session has the id $id. Ids stand at the start of each result: marrow list shows recent sessions, marrow WORDS finds others" } }
+    if all.len() == 0 {
+        let files = by_file(c, id)
+        if files.len() == 1 { tell_apart(mut c, files[0].0); return files[0].clone() }
+        if files.len() > 1 { fail several(c, [], id, [f.1 for f in files]) }
+        // The beginning of a subagent's id, as in the name of its file.
+        let name = file_stem(given_path(id))
+        id = if name.starts_with("agent-") { name[6..name.len()].clone() } else { name }
+        all = named(c, id)
+    }
+    if all.len() == 0 { fail Refused { why: "no session has the id $given. Ids stand at the start of each result: marrow list shows recent sessions, marrow WORDS finds others" } }
     let parts = id.split("/")
     let bare = parts[parts.len() - 1].clone()
     // When a continuation has the exact name of a session, results qualify it with its own session.
@@ -1221,8 +1315,19 @@ priv fn show(home: str, move have: Option<Catalog>, s: Show)
     let (g, at) = locate(mut c, s.what[0]) catch {
         Refused { why } => { c.check.report(home); fail Refused { why } }
     }
-    let requested = at
     let (line, focus) = parse_show(s.what)?
+    let recent = s.last.is_some() || s.since.is_some()
+    if recent && line > 0 { fail Refused { why: "--last and --since show the end of a session, not one line of it; leave out ${s.what[1]}" } }
+    if s.last is .Some(n) && n == 0 { fail Refused { why: "--last must be at least 1" } }
+    if s.full && line == 0 && s.last is .None { fail Refused { why: "--full needs the line to print whole, or --last N: marrow show ${s.what[0]} LINE --full" } }
+    let since = if s.since is .Some(d) { since_when(d)? } else { 0u32 }
+    // The first word can be a path or `this`, which is no id to go on with.
+    let id = if goes_by(c.sources[at], s.what[0]) { s.what[0].clone() } else { full_id(c, at) }
+    let requested = at
+    if recent && c.sources[at].sub.len() == 0 && !c.sources[at].part {
+        // A session can go on in another transcript.
+        for i in g { if c.sources[i].part && c.sources[i].to > c.sources[at].to { at = i } }
+    }
     let note = ""
     if line > 0 && line <= c.sources[at].lines && c.sources[at].sub.len() == 0 && !c.sources[at].part {
         let cands: Vec<u64> = [i for i in g if c.sources[i].part && c.sources[i].lines >= line]
@@ -1236,7 +1341,7 @@ priv fn show(home: str, move have: Option<Catalog>, s: Show)
     let whole = c.sources[at].sub.len() == 0 && !c.sources[at].part
     // The input already selected this exact file, even if its short ID
     // would be ambiguous. A line past the end may have led to another part.
-    let id = if requested == at { s.what[0].clone() } else { part_id(c, c.sources[at]) }
+    if requested != at { id = part_id(c, c.sources[at]) }
     named_heading(c, if whole { g } else { [at] }, id, mut out)
     out.push_str("   ${c.sources[at].path}\n")
     if whole && line == 0 { put_parts(c, g, mut out) }
@@ -1246,8 +1351,17 @@ priv fn show(home: str, move have: Option<Catalog>, s: Show)
     let cache = ViewCache.new()
     defer ViewCache.close(move cache)
     let u = Unpacked.new()
-    if line > 0 { show_line(segs, mut cache, all, line, s.around, focus, mut u, mut out)? }
-    else { outline(id, segs, mut cache, all, focus, s.mine, mut u, mut out)? }
+    let latest = if all.len() > 0 { all[all.len() - 1].2.at } else { 0u32 }
+    if since > 0 { all = [x for x in all if x.2.at >= since] }
+    if line > 0 { show_line(segs, mut cache, all, line, s.around, focus, s.full, mut u, mut out)? }
+    else if all.len() == 0 && latest > 0 { out.push_str("Nothing since then. The last text is from ${when(latest)}; --last 1 shows it.\n") }
+    else if s.last is .Some(n) { show_last(segs, mut cache, if s.mine { typed_of(all) } else { all }, n, focus, s.full, mut u, mut out)? }
+    else {
+        let before = out.len()
+        outline(id, segs, mut cache, all, focus, s.mine, mut u, mut out)?
+        // A subagent at work can have had nothing but tool steps since then.
+        if since > 0 && out.len() == before && !s.mine { show_last(segs, mut cache, all, 10, focus, false, mut u, mut out)? }
+    }
     say(out.to_str() ?? "")?
 }
 
@@ -1275,9 +1389,28 @@ priv fn line_span(all: Vec<(u64, u64, Doc)>, line: u64) -> (u64, u64) {
     (first, end)
 }
 
+/// What the person typed among `all`, or what a script asked when that is nothing.
+priv fn typed_of(all: Vec<(u64, u64, Doc)>) -> Vec<(u64, u64, Doc)> {
+    let role: u8 = for x in all { if x.2.role == 'm' { break 'm' } } else { 'b' }
+    [x for x in all if x.2.role == role]
+}
+
+/// Prints the last `n` texts: the newest one that is not a tool step at length, the others short. With `full` all of
+/// them are whole.
+priv fn show_last(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, Doc)>, n: u64, focus: Option<Query>, full: bool, mut u: Unpacked, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Damaged } {
+    let from = all.len() - std.num.min(n, all.len())
+    let main = all.len()
+    for k in from..all.len() { if !is_tool(all[k].2.role) { main = k } }
+    if from > 0 { out.push_str("[... $from before ${if from + 1 == all.len() { "this" } else { "these" }}]\n\n") }
+    for k in from..all.len() {
+        put_branch(all, k, mut out)
+        put_show_entry(segs, mut cache, all[k], full || k == main, true, focus, full, mut u, mut out)?
+    }
+}
+
 /// Prints the texts of `line`, keeping prose neighbors whole, compressing tool chatter to single
 /// lines, and bridging across tool bursts to reach the stretch's request and next agent reply.
-priv fn show_line(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, Doc)>, line: u64, around: u64, focus: Option<Query>, mut u: Unpacked, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Damaged } {
+priv fn show_line(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, Doc)>, line: u64, around: u64, focus: Option<Query>, full: bool, mut u: Unpacked, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Damaged } {
     let (first, end) = line_span(all, line)
     if first == end {
         out.push_str("No text stored for line $line.\n")
@@ -1302,14 +1435,14 @@ priv fn show_line(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, 
     while kl > lo { kl -= 1; let r = all[kl].2.role; if r == 'a' || r == 'm' || r == 'b' { near_l = kl; break } }
     for kr in (mid + 1)..hi { let r = all[kr].2.role; if r == 'a' || r == 'm' || r == 'b' { near_r = kr; break } }
     if ask_k < all.len() {
-        put_show_entry(segs, mut cache, all[ask_k], false, true, focus, mut u, mut out)?
+        put_show_entry(segs, mut cache, all[ask_k], false, true, focus, full, mut u, mut out)?
         put_gap(all, ask_k + 1, lo, mut out)
     }
     for k in lo..hi {
         let d = all[k].2
         let dist = if k >= mid { k - mid } else { mid - k }
         put_branch(all, k, mut out)
-        put_show_entry(segs, mut cache, all[k], d.line == line, dist <= 2 || k == near_l || k == near_r || d.began == d_mid.began, focus, mut u, mut out)?
+        put_show_entry(segs, mut cache, all[k], d.line == line, dist <= 2 || k == near_l || k == near_r || d.began == d_mid.began, focus, full, mut u, mut out)?
     }
     if around == 0 || hi == all.len() { return }
     if !is_tool(all[hi - 1].2.role) && (for k in (mid + 1)..hi { if all[k].2.role == 'a' { break true } } else { false }) { return }
@@ -1320,7 +1453,7 @@ priv fn show_line(segs: Vec<Segment>, mut cache: ViewCache, all: Vec<(u64, u64, 
         if is_request(e.role) { break }
         if e.role != 'a' { continue }
         put_gap(all, next, k, mut out)
-        put_show_entry(segs, mut cache, all[k], false, true, focus, mut u, mut out)?
+        put_show_entry(segs, mut cache, all[k], false, true, focus, full, mut u, mut out)?
         if e.len >= 12 { break }
         next = k + 1
     }
@@ -1347,13 +1480,18 @@ priv fn is_request(role: u8) -> bool { role == 'm' || role == 'b' }
 /// Whether a text comes from a tool call: the call, its result, or what it looked up.
 priv fn is_tool(role: u8) -> bool { role == 'c' || role == 't' || role == 's' }
 
-priv fn put_show_entry(segs: Vec<Segment>, mut cache: ViewCache, at: (u64, u64, Doc), is_target: bool, near_prose: bool, focus: Option<Query>, mut u: Unpacked, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Damaged } {
+/// How the middle of a long text can be seen that `show` leaves out.
+const WHOLE: str = "--full prints all "
+
+priv fn put_show_entry(segs: Vec<Segment>, mut cache: ViewCache, at: (u64, u64, Doc), is_target: bool, near_prose: bool, focus: Option<Query>, full: bool, mut u: Unpacked, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { Damaged } {
     let (n, i, d) = at
     cache.unpack(segs, n, i, mut u)?
     let raw = u.text(i)
     out.push_str("${d.line} ${role_name(d.role)}: ")
     if is_target {
-        if focus is .Some(q) { put_focused(raw, q, 1000, 2200, 800, mut out) } else { put_ends(raw, 3200, 1500, mut out) }
+        if full { out.push_bytes(raw) }
+        else if focus is .Some(q) { put_focused(raw, q, 1000, 2200, 800, mut out, WHOLE) }
+        else { put_ends(raw, 3200, 1500, mut out, WHOLE) }
         out.push_str("\n\n")
     } else if near_prose && !is_tool(d.role) {
         put_ends(raw, 700, 300, mut out)
@@ -1723,9 +1861,9 @@ priv fn raw(home: str, move have: Option<Catalog>, r: Raw)
         if note.len() > 0 { warn("$note") }
     }
     let s = c.sources[at].clone()
-    if s.alone { fail Refused { why: "only what this subagent wrote itself is included, and an original line could hold more; use marrow show" } }
-    if !std.sys.Fs.exists(s.path)? { fail Refused { why: "the transcript is no longer at ${s.path}; use marrow show" } }
-    if !is_same(s)? { fail Refused { why: "the transcript at ${s.path} is not the one that was read any more; use marrow show" } }
+    if s.alone { fail Refused { why: "only what this subagent wrote itself is included, and an original line could hold more; use marrow show ${r.what[0]} $line --full" } }
+    if !std.sys.Fs.exists(s.path)? { fail Refused { why: "the transcript is no longer at ${s.path}. marrow show ${r.what[0]} $line --full prints what the index kept of that line" } }
+    if !is_same(s)? { fail Refused { why: "the transcript at ${s.path} is not the one that was read any more. marrow show ${r.what[0]} $line --full prints what the index kept of that line" } }
     let out = std.bytes.Bytes.new()
     if !original_line(s.path, line, mut out)? { fail Refused { why: "that transcript has no line $line" } }
     out.push_byte('\n')
@@ -1769,10 +1907,14 @@ pub struct FileRow {
 }
 
 /// `marrow files`: one JSON object per transcript, for scripts.
-priv fn files(c: Catalog) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn files(c: Catalog, f: Files) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, marrow.Refused } {
+    let q = Query.new()
+    narrow(mut q, f.days, f.since, f.until, f.project, f.account)?
+    if f.account is .Some(a) { check_account(c, a)? }
     let out = std.bytes.Bytes.new()
     for s in c.sources {
-        if s.dead { continue }
+        if s.dead || s.to < q.since || s.from > q.until { continue }
+        if q.account.len() > 0 && s.account != q.account || q.project.len() > 0 && !in_project(s, q.project) { continue }
         out.push_str(std.json.encode(FileRow {
             path: s.path.clone(), account: s.account.clone(), agent: s.agent.name(), session: s.session.clone(),
             subagent: s.sub.clone(), title: s.title.clone(), first: s.first.clone(), folder: s.cwd.clone(), branch: s.branch.clone(),
@@ -1880,6 +2022,15 @@ fn is_search(args: Vec<str>) -> bool {
         (for b in std.bytes.of_str(lowered(args[1])) { if b > 'f' { break true } } else { false }) && (c == "forget" || (std.num.parse_u64(args[2]) ?? 0) == 0)
 }
 
+/// Whether `args` are the word `search` and then a question in quotes, as other tools take it. With `search` as one more
+/// word, the question would be exact text.
+fn says_search(args: Vec<str>) -> bool {
+    if args.len() < 2 || args[0] != "search" { return false }
+    let k: u64 = 1
+    while k < args.len() && args[k].starts_with("-") { k += if in_list(FIND_VALUE_FLAGS, args[k]) { 2 } else { 1 } }
+    k < args.len() && args[k].trim().contains(" ")
+}
+
 /// `rest` for a command that takes no words.
 priv fn no_words(name: str, rest: Vec<str>) -> Vec<str> fails { marrow.Refused } {
     if rest.len() == 0 || rest[0].starts_with("-") { return rest.clone() }
@@ -1889,9 +2040,15 @@ priv fn no_words(name: str, rest: Vec<str>) -> Vec<str> fails { marrow.Refused }
 }
 
 /// `marrow files`: every transcript as a line of JSON, for scripts.
-@derive(Copy, cli.Command)
+@derive(cli.Command)
 @cli.Command(name: "marrow files")
-pub struct Files {}
+pub struct Files {
+    @cli.Command(last_wins: true, value_name: "N", help: "Only transcripts of the last N days") days: Option<u64>,
+    @cli.Command(last_wins: true, value_name: "DATE", help: "Only those active at or after this time: 12h, 3d, 2026-12-01, \"1 Dec\"") since: Option<str>,
+    @cli.Command(last_wins: true, value_name: "DATE", help: "Only those active on or before this day") until: Option<str>,
+    @cli.Command(last_wins: true, value_name: "NAME", help: "Only this account, as named in ~/.marrow/roots") account: Option<str>,
+    @cli.Command(last_wins: true, value_name: "NAME", help: "Only transcripts whose folder contains NAME") project: Option<str>,
+}
 
 /// `marrow stats`: how many sessions, transcripts and texts are stored.
 @derive(Copy, cli.Command)
@@ -1900,8 +2057,8 @@ pub struct Stats {}
 
 const FIND_VALUE_FLAGS: [str; 7] = ["--days", "--since", "--until", "--project", "--account", "--session", "--limit"]
 const FIND_BOOL_FLAGS: [str; 5] = ["--mine", "--commands", "--subagents", "--own", "--json"]
-const SHOW_VALUE_FLAGS: [str; 1] = ["--around"]
-const SHOW_BOOL_FLAGS: [str; 1] = ["--mine"]
+const SHOW_VALUE_FLAGS: [str; 3] = ["--around", "--last", "--since"]
+const SHOW_BOOL_FLAGS: [str; 2] = ["--mine", "--full"]
 
 priv fn flag_name(arg: str) -> str {
     let end = arg.find("=") ?? arg.len()
@@ -1986,6 +2143,7 @@ priv fn answer(typed: Vec<str>, look: bool)
     fails { std.sys.IoError, std.Malformed, Damaged, marrow.Refused, cli.Usage } {
     let home = marrow_home()
     let args = days_joined(typed)
+    if says_search(args) { args = args_after(args) }
     if args.len() == 2 && args[0] == "help" && is_command(args[1]) { args = [args[1].clone(), "--help"] }
     let search = is_search(args)
     if args.len() == 0 || !search && args[0] == "help" || args[0] == "--help" || args[0] == "-h" { say(HELP)?; return }
@@ -2030,7 +2188,7 @@ priv fn answer(typed: Vec<str>, look: bool)
         }
         return
     }
-    if args[0] == "files" { let _ = cli.parse<marrow.Files>(no_words("files", rest)?)?; files(visible(home, current(home)? ?? Catalog.load(home)?)?)?; return }
+    if args[0] == "files" { let f = cli.parse<marrow.Files>(no_words("files", rest)?)?; files(visible(home, current(home)? ?? Catalog.load(home)?)?, f)?; return }
     if args[0] == "show" {
         let (rewritten, foreign) = keep_foreign_flags(rest, SHOW_VALUE_FLAGS, SHOW_BOOL_FLAGS, 2)
         let s = cli.parse<marrow.Show>(rewritten)?
