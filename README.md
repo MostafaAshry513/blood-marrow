@@ -38,7 +38,7 @@ https://github.com/user-attachments/assets/b488e310-0d0b-4f8f-8124-194066891e87
 | [deja-vu](https://github.com/vshulcz/deja-vu) | 71 | 11,900 | 1.8 s | **1.4 GB** | 4.6 min | 26 MB |
 | [claude-history](https://github.com/raine/claude-history) ¹ | 71 | 15,200 | 7.2 s | 3.9 GB | 2.5–4.5 min | 19 MB |
 
-Answers and tokens: Claude Opus 5.6 on 80 questions about 872 public sessions. Times and sizes: my own 50,909 transcripts (10 GB) on an M4 Max.
+Answers and tokens: Claude Opus 5.6 on 80 questions about 872 public sessions. Times and sizes: my own 24,825 sessions (50,909 transcripts, 10 GB) on an M4 Max.
 
 Please run your own benchmarks! These are on a mix of public sessions, and my own 50k transcripts, and need further benchmarking on more data. If you or your agent finds friction or poor performance with Marrow, please submit an issue with benchmarking results, ideally reproducible without private data.
 
@@ -106,9 +106,9 @@ curl.exe -fsSL https://raw.githubusercontent.com/austeane/blood-marrow/main/inst
 powershell -ExecutionPolicy Bypass -File install-marrow.ps1
 ```
 
-`marrow setup`, which both scripts run for you, adds a skill that tells your agents when and how to search. To check that it works, run `marrow list`. The first run reads all your transcripts. That took up to about a minute for 10 GB on an M4 Max, and can take several on a slower computer. Codex runs commands in a sandbox, so it needs [one setting](docs/guide.md#questions) before it can read the newest messages.
+`marrow setup`, which both scripts run for you, adds a skill that tells your agents when and how to search. To check that it works, run `marrow list`. If your terminal can't find it, do what the script said about `PATH` and open a new terminal. The first run reads all your transcripts. That took up to about a minute for 10 GB on an M4 Max, and can take several on a slower computer. Codex runs commands in a sandbox, so it needs [one setting](docs/guide.md#questions) before it can read the newest messages.
 
-Marrow runs on Macs with Apple silicon (macOS 15 or later), on Linux (x86-64 or arm64) and on 64-bit Windows 10 and 11. [More about installing](docs/install.md): updates, plugins, other agents, and what goes where.
+Marrow runs on Macs with Apple silicon (macOS 15 or later), on Linux (x86-64 or arm64) and on Windows 10 and 11 (x86-64). [More about installing](docs/install.md): updates, plugins, other agents, and what goes where.
 
 ## Use it
 
@@ -154,6 +154,6 @@ The [guide](docs/guide.md) has the rest: settings, privacy, how it works, and an
 
 ## Build it yourself
 
-Marrow is written in [Blood](https://github.com/anomalyco/blood) 0.0.22, a new programming language, and uses only its standard library. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test it.
+Marrow is written in [Blood](https://github.com/anomalyco/blood) 0.0.22 and uses only its standard library. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build and test it.
 
 [MIT license](LICENSE)
